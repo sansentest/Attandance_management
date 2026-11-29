@@ -14,7 +14,7 @@ import { triggerDailySummary, isDailySummarySentToday } from '../../../services/
 import { exportTelegramPdf } from './exports/exportTelegramPdf.js'
 import { exportTelegramWord } from './exports/exportTelegramWord.js'
 import { exportTelegramExcel } from './exports/exportTelegramExcel.js'
-import { normalizeTelegramChatId, getCambodiaNowParts } from '../../../services/telegram'
+import { normalizeTelegramChatId, getCambodiaNowParts, getDailySummaryScheduleForDay } from '../../../services/telegram'
 
 const isDummyToken = (t) => {
   if (!t) return false;
@@ -357,48 +357,57 @@ export default function AdminTelegramBot() {
         </div>
       )}
 
-      {/* ── Daily 5:00 PM Summary Info Card ── */}
-
-      <div className="bg-white rounded-2xl p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-        <div className="flex items-start gap-4">
-          <div className="w-12 h-12 rounded-2xl bg-indigo-600 text-white flex items-center justify-center shrink-0 shadow-lg shadow-indigo-600/30 mt-0.5">
-            <Clock size={22} strokeWidth={2.5} />
+      {/* ── Daily Summary Info Card ── */}
+      {(() => {
+        const todaySchedule = getDailySummaryScheduleForDay(getCambodiaNowParts().dayOfWeek)
+        const pendingLabel = !todaySchedule.enabled
+          ? 'ថ្ងៃអាទិត្យ (ឈប់សម្រាក - មិនផ្ញើស្វ័យប្រវត្តិ)'
+          : `រង់ចាំដល់${todaySchedule.label}`
+        return (
+          <div className="bg-white rounded-2xl p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+            <div className="flex items-start gap-4">
+              <div className="w-12 h-12 rounded-2xl bg-indigo-600 text-white flex items-center justify-center shrink-0 shadow-lg shadow-indigo-600/30 mt-0.5">
+                <Clock size={22} strokeWidth={2.5} />
+              </div>
+              <div>
+                <h4 className="text-[15px] sm:text-[17px] font-extrabold text-indigo-950 leading-tight">
+                  របាយការណ៍សង្ខេបវត្តមានប្រចាំថ្ងៃស្វ័យប្រវត្តិ
+                </h4>
+                <p className="text-[11px] sm:text-[12px] text-slate-500 mt-0.5">
+                  ច័ន្ទ–សុក្រ: ម៉ោង ០៥:០០ រសៀល • សៅរ៍: ម៉ោង ០១:០០ រសៀល • អាទិត្យ: ឈប់សម្រាក
+                </p>
+                <span className={`inline-flex items-center gap-1.5 mt-2 text-[11px] font-bold px-2.5 py-1 rounded-lg  ${summarySentToday
+                  ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                  : !todaySchedule.enabled
+                    ? 'bg-slate-100 text-slate-600 border-slate-200'
+                    : 'bg-gradient-to-br from-red-100 to-rose-50 text-danger'
+                  }`}>
+                  <span className={`w-2 h-2 rounded-full ${summarySentToday ? 'bg-emerald-500' : !todaySchedule.enabled ? 'bg-slate-400' : 'bg-rose-400'}`} />
+                  {summarySentToday ? '✓ ថ្ងៃនេះបានផ្ញើរួចរាល់' : pendingLabel}
+                </span>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={handleSendDailySummaryNow}
+              disabled={isSendingDailySummary}
+              className="bg-gradient-to-br from-indigo-600 to-blue-600 hover:from-indigo-700 hover:to-blue-700 disabled:opacity-50 disabled:cursor-not-allowed text-white font-bold text-[13px] sm:text-[14px] px-5 py-3 rounded-2xl shadow-sm hover:shadow-xl transition-all flex items-center justify-center gap-2 w-full sm:w-auto min-w-[180px] shrink-0 cursor-pointer"
+            >
+              {isSendingDailySummary ? (
+                <>
+                  <Loader2 size={16} className="animate-spin" />
+                  <span>កំពុងផ្ញើ...</span>
+                </>
+              ) : (
+                <>
+                  <Send size={16} strokeWidth={2.5} />
+                  <span>ផ្ញើសេចក្តីសង្ខេបឥឡូវ</span>
+                </>
+              )}
+            </button>
           </div>
-          <div>
-            <h4 className="text-[15px] sm:text-[17px] font-extrabold text-indigo-950 leading-tight">
-              របាយការណ៍សង្ខេបវត្តមានប្រចាំថ្ងៃស្វ័យប្រវត្តិ
-            </h4>
-            <p className="text-[11px] sm:text-[12px] text-slate-500 mt-0.5">
-              ប្រព័ន្ធផ្ញើរបាយការណ៍ដោយស្វ័យប្រវត្តិរៀងរាល់ម៉ោង ០៥:០០ រសៀល
-            </p>
-            <span className={`inline-flex items-center gap-1.5 mt-2 text-[11px] font-bold px-2.5 py-1 rounded-lg  ${summarySentToday
-              ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
-              : 'bg-gradient-to-br from-red-100 to-rose-50 text-danger'
-              }`}>
-              <span className={`w-2 h-2 rounded-full ${summarySentToday ? 'bg-emerald-500' : 'bg-gradient-to-br from-red-100 to-rose-50'}`} />
-              {summarySentToday ? '✓ ថ្ងៃនេះបានផ្ញើរួចរាល់' : 'រង់ចាំដល់ម៉ោង ៥:០០ រសៀល'}
-            </span>
-          </div>
-        </div>
-        <button
-          type="button"
-          onClick={handleSendDailySummaryNow}
-          disabled={isSendingDailySummary}
-          className="bg-gradient-to-br from-indigo-600 to-blue-600 hover:from-indigo-700 hover:to-blue-700 disabled:opacity-50 disabled:cursor-not-allowed text-white font-bold text-[13px] sm:text-[14px] px-5 py-3 rounded-2xl shadow-sm hover:shadow-xl transition-all flex items-center justify-center gap-2 w-full sm:w-auto min-w-[180px] shrink-0 cursor-pointer"
-        >
-          {isSendingDailySummary ? (
-            <>
-              <Loader2 size={16} className="animate-spin" />
-              <span>កំពុងផ្ញើ...</span>
-            </>
-          ) : (
-            <>
-              <Send size={16} strokeWidth={2.5} />
-              <span>ផ្ញើសេចក្តីសង្ខេបឥឡូវ</span>
-            </>
-          )}
-        </button>
-      </div>
+        )
+      })()}
 
       {/* Top Stats */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 lg:gap-6 w-full">

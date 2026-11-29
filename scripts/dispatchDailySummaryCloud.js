@@ -19,6 +19,7 @@ import {
 import {
   dispatchDailySummaryNotification,
   getCambodiaNowParts,
+  getDailySummaryScheduleForDay,
   isValidDailySummaryLogEntry
 } from '../src/services/telegram.js';
 
@@ -41,14 +42,22 @@ async function run() {
   const hasExplicitTargetDate = Boolean(process.env.TARGET_DATE);
   const today = process.env.TARGET_DATE || cambodiaNow.date;
   const forceRun = process.env.FORCE === 'true';
+  const schedule = getDailySummaryScheduleForDay(cambodiaNow.dayOfWeek);
 
-  console.log(`📅 Target Date: ${today} | Current Cambodia Time: ${cambodiaNow.timeText} (${cambodiaNow.date}, Asia/Phnom_Penh)`);
+  console.log(`📅 Target Date: ${today} | Current Cambodia Time: ${cambodiaNow.timeText} (${cambodiaNow.date}, day=${cambodiaNow.dayOfWeek}, Asia/Phnom_Penh)`);
 
-  // Guard: If GitHub Actions delayed a scheduled run past midnight into 00:00–16:59 ICT,
-  // never dispatch a premature 0-record summary for the new day or poison daily_summary_log.
-  if (!forceRun && !hasExplicitTargetDate && cambodiaNow.hour < 17) {
-    console.log(`⏰ [Daily Summary Cloud] Current Cambodia time (${cambodiaNow.timeText}) is before 17:00 ICT. Exiting without sending to avoid a premature midnight report for ${today}.`);
-    process.exit(0);
+  // Guard:
+  // 1) Never auto-send on Sunday (dayOfWeek === 0).
+  // 2) On Saturday, wait until 13:00 ICT (1:00 PM). On Mon–Fri, wait until 17:00 ICT (5:00 PM).
+  if (!forceRun && !hasExplicitTargetDate) {
+    if (!schedule.enabled) {
+      console.log(`🛑 [Daily Summary Cloud] Today is Sunday (${cambodiaNow.date}). Automated daily summary is disabled on Sundays. Exiting.`);
+      process.exit(0);
+    }
+    if (cambodiaNow.hour < schedule.startHour) {
+      console.log(`⏰ [Daily Summary Cloud] Current Cambodia time (${cambodiaNow.timeText}) is before ${String(schedule.startHour).padStart(2, '0')}:00 ICT. Exiting without sending to avoid a premature report for ${today}.`);
+      process.exit(0);
+    }
   }
 
   // 1. Check prior dispatch log in Firestore
@@ -164,7 +173,7 @@ async function run() {
           totalClasses: result.totalClasses || 0,
           recordsCount: currentRecordsCount,
           isComplete,
-          source: 'cloud_cron'
+          source: forceRun ? 'manual' : 'cloud_cron'
         },
         updatedAt: serverTimestamp()
       }, { merge: true });

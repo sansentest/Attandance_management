@@ -6,6 +6,7 @@
 import {
   dispatchDailySummaryNotification,
   getCambodiaNowParts,
+  getDailySummaryScheduleForDay,
   isValidDailySummaryLogEntry
 } from './telegram'
 import { api } from '../utils/api'
@@ -17,10 +18,20 @@ let isDispatchInProgress = false;
  * Trigger the Daily Summary dispatch either manually or automatically
  */
 export async function triggerDailySummary(customDate, manual = false) {
-  const today = customDate || getCambodiaNowParts().date;
+  const nowParts = getCambodiaNowParts();
+  const today = customDate || nowParts.date;
 
-  // Strict duplicate guard for automated runs: Never dispatch if already sent today
+  // Strict duplicate & Sunday guard for automated runs
   if (!manual) {
+    const targetDayOfWeek = customDate
+      ? getCambodiaNowParts(new Date(`${today}T12:00:00+07:00`)).dayOfWeek
+      : nowParts.dayOfWeek;
+    const schedule = getDailySummaryScheduleForDay(targetDayOfWeek);
+    if (!schedule.enabled) {
+      console.log(`[DailySummaryScheduler] Sunday (${today}) auto-dispatch is disabled.`);
+      return { success: true, skippedSunday: true, count: 0 };
+    }
+
     const alreadySent = await isDailySummarySentToday(today);
     if (alreadySent) {
       console.log(`[DailySummaryScheduler] Daily summary for ${today} was already sent today. Skipping auto-dispatch.`);
@@ -157,14 +168,21 @@ export function getDailySummarySentLog(date) {
 }
 
 /**
- * Check time and automatically dispatch at 5:00 PM Cambodia Time (17:00+)
+ * Check time and automatically dispatch according to schedule:
+ * - Sunday: Disabled
+ * - Saturday: 13:00 - 22:00 Cambodia Time (1:00 PM)
+ * - Monday–Friday: 17:00 - 22:00 Cambodia Time (5:00 PM)
  */
 export async function checkAndSendDailySummaryScheduled() {
-  const { hour, date: today } = getCambodiaNowParts();
+  const { hour, date: today, dayOfWeek } = getCambodiaNowParts();
+  const schedule = getDailySummaryScheduleForDay(dayOfWeek);
 
-  // Only trigger between 17:00 and 22:00 Cambodia Time
-  if (hour < 17 || hour >= 22) {
-    return { triggered: false, reason: 'មិនទាន់ដល់ ឬហួសម៉ោងកំណត់ (១៧:០០ - ២២:០០)' };
+  if (!schedule.enabled) {
+    return { triggered: false, reason: 'ថ្ងៃអាទិត្យឈប់សម្រាក មិនផ្ញើរបាយការណ៍ស្វ័យប្រវត្តិទេ' };
+  }
+
+  if (hour < schedule.startHour || hour >= schedule.endHour) {
+    return { triggered: false, reason: `មិនទាន់ដល់ ឬហួសម៉ោងកំណត់ (${schedule.windowText})` };
   }
 
   // Check if already sent today and is complete
@@ -173,7 +191,7 @@ export async function checkAndSendDailySummaryScheduled() {
     return { triggered: false, reason: 'បានផ្ញើរួចរាល់ហើយសម្រាប់ថ្ងៃនេះ' };
   }
 
-  console.log('[DailySummaryScheduler] 5:00 PM+ active! Auto-dispatching daily attendance summary to Telegram...');
+  console.log(`[DailySummaryScheduler] ${schedule.label}+ active! Auto-dispatching daily attendance summary to Telegram...`);
   const result = await triggerDailySummary(today, false);
   return { triggered: true, result };
 }

@@ -41,7 +41,7 @@ export function getTelegramSchoolName() {
 export const CAMBODIA_TIMEZONE = 'Asia/Phnom_Penh';
 
 /**
- * Resolve current date (YYYY-MM-DD), hour, minute, and HH:mm in Cambodia Time (UTC+7).
+ * Resolve current date (YYYY-MM-DD), hour, minute, timeText, and dayOfWeek (0=Sun..6=Sat) in Cambodia Time (UTC+7).
  */
 export function getCambodiaNowParts(now = new Date()) {
   const parts = new Intl.DateTimeFormat('en-CA', {
@@ -54,6 +54,12 @@ export function getCambodiaNowParts(now = new Date()) {
     hourCycle: 'h23'
   }).formatToParts(now);
 
+  const weekdayStr = new Intl.DateTimeFormat('en-US', {
+    timeZone: CAMBODIA_TIMEZONE,
+    weekday: 'short'
+  }).format(now);
+  const weekdayMap = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
+
   const get = (type) => parts.find(p => p.type === type)?.value || '00';
   const year = get('year');
   const month = get('month');
@@ -62,26 +68,66 @@ export function getCambodiaNowParts(now = new Date()) {
   const minStr = get('minute');
   const hour = parseInt(hourStr, 10);
   const minute = parseInt(minStr, 10);
+  const dayOfWeek = weekdayMap[weekdayStr] ?? new Date(`${year}-${month}-${day}T12:00:00+07:00`).getDay();
 
   return {
     date: `${year}-${month}-${day}`,
     hour: Number.isFinite(hour) ? hour : 0,
     minute: Number.isFinite(minute) ? minute : 0,
-    timeText: `${hourStr}:${minStr}`
+    timeText: `${hourStr}:${minStr}`,
+    dayOfWeek
   };
 }
 
 /**
- * Rejects bogus cloud_cron dispatch logs recorded before 17:00 Cambodia Time
- * (e.g. a delayed GitHub Actions run arriving after midnight UTC+7).
+ * Daily summary auto-dispatch schedule (Cambodia Time / ICT):
+ * - Sunday (0): Disabled (no auto-dispatch)
+ * - Saturday (6): Starts at 13:00 (1:00 PM ICT, morning shift only)
+ * - Monday–Friday (1–5): Starts at 17:00 (5:00 PM ICT)
+ */
+export function getDailySummaryScheduleForDay(dayOfWeek) {
+  if (dayOfWeek === 0) {
+    return {
+      enabled: false,
+      startHour: null,
+      endHour: null,
+      label: 'ថ្ងៃអាទិត្យ (ឈប់សម្រាក)',
+      shortLabel: 'ថ្ងៃអាទិត្យ',
+      windowText: 'ឈប់សម្រាក'
+    };
+  }
+  if (dayOfWeek === 6) {
+    return {
+      enabled: true,
+      startHour: 13,
+      endHour: 22,
+      label: 'ម៉ោង ១:០០ រសៀល',
+      shortLabel: 'ម៉ោង ១',
+      windowText: '១៣:០០ - ២២:០០'
+    };
+  }
+  return {
+    enabled: true,
+    startHour: 17,
+    endHour: 22,
+    label: 'ម៉ោង ៥:០០ រសៀល',
+    shortLabel: 'ម៉ោង ៥',
+    windowText: '១៧:០០ - ២២:០០'
+  };
+}
+
+/**
+ * Rejects bogus cloud_cron dispatch logs recorded outside the scheduled window
+ * (e.g. a delayed GitHub Actions run arriving after midnight UTC+7 or on Sunday).
  */
 export function isValidDailySummaryLogEntry(entry) {
   if (!entry || typeof entry !== 'object') return false;
   if (entry.source === 'cloud_cron' && entry.timestamp) {
     const parsed = new Date(entry.timestamp);
     if (!Number.isNaN(parsed.getTime())) {
-      const { hour } = getCambodiaNowParts(parsed);
-      if (hour < 17) return false;
+      const { hour, dayOfWeek } = getCambodiaNowParts(parsed);
+      const schedule = getDailySummaryScheduleForDay(dayOfWeek);
+      if (!schedule.enabled || hour < schedule.startHour) return false;
     }
   }
   return true;

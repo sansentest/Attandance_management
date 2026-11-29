@@ -9,7 +9,7 @@ import {
 import { Users, AlertCircle, FileText, TrendingUp, CalendarDays, BarChart3, PieChart as PieChartIcon, BarChart2, RefreshCw, CheckCircle2, GraduationCap, Send } from 'lucide-react'
 import { AreaChart, Area, BarChart, Bar, PieChart, Pie, Cell, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend } from 'recharts'
 import { triggerDailySummary, isDailySummarySentToday } from '../../../services/dailySummaryScheduler'
-import { getCambodiaNowParts } from '../../../services/telegram'
+import { getCambodiaNowParts, getDailySummaryScheduleForDay } from '../../../services/telegram'
 
 export default function AdminDashboard({ session }) {
   const teacherMode = isTeacher(session)
@@ -171,22 +171,26 @@ export default function AdminDashboard({ session }) {
         </div>
 
         <div className="flex items-center gap-2.5 flex-wrap">
-          {!teacherMode && (
-            <button
-              type="button"
-              onClick={handleSendDailySummaryNow}
-              disabled={isSendingSummary}
-              className={`flex items-center justify-center gap-2 py-2 px-3.5 rounded-xl font-bold text-[12.5px] transition-all shadow-xs cursor-pointer border ${
-                summarySentToday
-                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
-                  : 'bg-indigo-50 text-indigo-700 border-indigo-200 hover:bg-indigo-100'
-              } disabled:opacity-60`}
-              title="ផ្ញើរបាយការណ៍សង្ខេបវត្តមានប្រចាំថ្ងៃទៅកាន់ Telegram Channel"
-            >
-              <Send size={14} className={isSendingSummary ? 'animate-pulse' : ''} />
-              <span>{isSendingSummary ? 'កំពុងផ្ញើ...' : summarySentToday ? 'របាយការណ៍ម៉ោង ៥ (ផ្ញើរួច)' : 'ផ្ញើរបាយការណ៍ម៉ោង ៥'}</span>
-            </button>
-          )}
+          {!teacherMode && (() => {
+            const todaySchedule = getDailySummaryScheduleForDay(getCambodiaNowParts().dayOfWeek)
+            const btnTitle = todaySchedule.enabled ? `របាយការណ៍${todaySchedule.shortLabel}` : 'របាយការណ៍ប្រចាំថ្ងៃ'
+            return (
+              <button
+                type="button"
+                onClick={handleSendDailySummaryNow}
+                disabled={isSendingSummary}
+                className={`flex items-center justify-center gap-2 py-2 px-3.5 rounded-xl font-bold text-[12.5px] transition-all shadow-xs cursor-pointer border ${
+                  summarySentToday
+                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
+                    : 'bg-indigo-50 text-indigo-700 border-indigo-200 hover:bg-indigo-100'
+                } disabled:opacity-60`}
+                title="ផ្ញើរបាយការណ៍សង្ខេបវត្តមានប្រចាំថ្ងៃទៅកាន់ Telegram Channel"
+              >
+                <Send size={14} className={isSendingSummary ? 'animate-pulse' : ''} />
+                <span>{isSendingSummary ? 'កំពុងផ្ញើ...' : summarySentToday ? `${btnTitle} (ផ្ញើរួច)` : `ផ្ញើ${btnTitle}`}</span>
+              </button>
+            )
+          })()}
 
           <button
             type="button"

@@ -2,16 +2,27 @@ name: Daily Attendance Telegram Summary
 
 on:
   schedule:
-    # Off-peak minutes (5:08 PM, 5:23 PM, 5:38 PM, 5:53 PM, 6:12 PM, 6:33 PM, 7:03 PM Cambodia Time / UTC+7)
-    # Using non-standard minutes avoids GitHub Actions standard (:00, :15, :30, :45) job queue congestion!
-    # Progressive Sync sends initial report around 5:10 PM, then automatically updates if late classes submit!
-    - cron: '8 10 * * *'
-    - cron: '23 10 * * *'
-    - cron: '38 10 * * *'
-    - cron: '53 10 * * *'
-    - cron: '12 11 * * *'
-    - cron: '33 11 * * *'
-    - cron: '3 12 * * *'
+    # Off-peak minutes avoid GitHub Actions standard (:00, :15, :30, :45) job queue congestion.
+    # Strict Firestore guard guarantees only 1 report is sent per day.
+    #
+    # Monday–Friday (1-5): 5:08 PM – 7:03 PM Cambodia Time (UTC+7 -> 10:08 – 12:03 UTC)
+    - cron: '8 10 * * 1-5'
+    - cron: '23 10 * * 1-5'
+    - cron: '38 10 * * 1-5'
+    - cron: '53 10 * * 1-5'
+    - cron: '12 11 * * 1-5'
+    - cron: '33 11 * * 1-5'
+    - cron: '3 12 * * 1-5'
+    #
+    # Saturday (6, Morning shift only): 1:08 PM – 2:33 PM Cambodia Time (UTC+7 -> 06:08 – 07:33 UTC)
+    - cron: '8 6 * * 6'
+    - cron: '23 6 * * 6'
+    - cron: '38 6 * * 6'
+    - cron: '53 6 * * 6'
+    - cron: '12 7 * * 6'
+    - cron: '33 7 * * 6'
+    #
+    # Sunday (0): Disabled (no scheduled runs)
   workflow_dispatch:
     inputs:
       force:

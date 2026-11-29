@@ -236,7 +236,7 @@ export default function EditBotModal({ isOpen, onClose, onSave, classOptions, bo
                     className="w-4 h-4 mt-0.5 rounded text-amber-600 focus:ring-amber-500 accent-amber-600 cursor-pointer"
                   />
                   <div className="flex flex-col text-left">
-                    <span className="text-[13px] font-bold text-slate-800">ផ្ញើរបាយការណ៍សង្ខេបប្រចាំថ្ងៃនៅម៉ោង ៥:០០ ល្ងាច (Daily 5:00 PM Summary)</span>
+                    <span className="text-[13px] font-bold text-slate-800">ផ្ញើរបាយការណ៍សង្ខេបប្រចាំថ្ងៃ (Daily Summary: ច័ន្ទ–សុក្រ ៥:០០ ល្ងាច, សៅរ៍ ១:០០ រសៀល)</span>
                     <span className="text-[11px] text-slate-500 font-medium">Bot ផ្ញើតារាងសង្ខេបវត្តមានគ្រប់ថ្នាក់ទាំងអស់ចូល Group គណៈគ្រប់គ្រងសាលាស្វ័យប្រវត្តិ</span>
                   </div>
                 </label>

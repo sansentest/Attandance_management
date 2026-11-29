@@ -19,7 +19,7 @@ import {
 import {
   dispatchDailySummaryNotification,
   getCambodiaNowParts,
-  getDailySummaryScheduleForDay,
+  getDailySummaryScheduleForDate,
   isValidDailySummaryLogEntry
 } from '../src/services/telegram.js';
 
@@ -42,19 +42,19 @@ async function run() {
   const hasExplicitTargetDate = Boolean(process.env.TARGET_DATE);
   const today = process.env.TARGET_DATE || cambodiaNow.date;
   const forceRun = process.env.FORCE === 'true';
-  const schedule = getDailySummaryScheduleForDay(cambodiaNow.dayOfWeek);
+  const schedule = getDailySummaryScheduleForDate(today);
 
   console.log(`📅 Target Date: ${today} | Current Cambodia Time: ${cambodiaNow.timeText} (${cambodiaNow.date}, day=${cambodiaNow.dayOfWeek}, Asia/Phnom_Penh)`);
 
   // Guard:
-  // 1) Never auto-send on Sunday (dayOfWeek === 0).
+  // 1) Never auto-send on Sunday, Cambodian legal public holidays, or school vacations (unless FORCE=true).
   // 2) On Saturday, wait until 13:00 ICT (1:00 PM). On Mon–Fri, wait until 17:00 ICT (5:00 PM).
-  if (!forceRun && !hasExplicitTargetDate) {
+  if (!forceRun) {
     if (!schedule.enabled) {
-      console.log(`🛑 [Daily Summary Cloud] Today is Sunday (${cambodiaNow.date}). Automated daily summary is disabled on Sundays. Exiting.`);
+      console.log(`🛑 [Daily Summary Cloud] ${today} is off (${schedule.label}). Automated daily summary is disabled. Exiting.`);
       process.exit(0);
     }
-    if (cambodiaNow.hour < schedule.startHour) {
+    if (!hasExplicitTargetDate && cambodiaNow.hour < schedule.startHour) {
       console.log(`⏰ [Daily Summary Cloud] Current Cambodia time (${cambodiaNow.timeText}) is before ${String(schedule.startHour).padStart(2, '0')}:00 ICT. Exiting without sending to avoid a premature report for ${today}.`);
       process.exit(0);
     }

@@ -9,7 +9,7 @@ import {
 import { Users, AlertCircle, FileText, TrendingUp, CalendarDays, BarChart3, PieChart as PieChartIcon, BarChart2, RefreshCw, CheckCircle2, GraduationCap, Send } from 'lucide-react'
 import { AreaChart, Area, BarChart, Bar, PieChart, Pie, Cell, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend } from 'recharts'
 import { triggerDailySummary, isDailySummarySentToday } from '../../../services/dailySummaryScheduler'
-import { getCambodiaNowParts, getDailySummaryScheduleForDay } from '../../../services/telegram'
+import { getCambodiaNowParts, getDailySummaryScheduleForDate } from '../../../services/telegram'
 
 export default function AdminDashboard({ session }) {
   const teacherMode = isTeacher(session)
@@ -172,8 +172,8 @@ export default function AdminDashboard({ session }) {
 
         <div className="flex items-center gap-2.5 flex-wrap">
           {!teacherMode && (() => {
-            const todaySchedule = getDailySummaryScheduleForDay(getCambodiaNowParts().dayOfWeek)
-            const btnTitle = todaySchedule.enabled ? `របាយការណ៍${todaySchedule.shortLabel}` : 'របាយការណ៍ប្រចាំថ្ងៃ'
+            const todaySchedule = getDailySummaryScheduleForDate()
+            const btnTitle = todaySchedule.enabled ? `របាយការណ៍${todaySchedule.shortLabel}` : `របាយការណ៍ (${todaySchedule.shortLabel})`
             return (
               <button
                 type="button"

@@ -6,7 +6,7 @@
 import {
   dispatchDailySummaryNotification,
   getCambodiaNowParts,
-  getDailySummaryScheduleForDay,
+  getDailySummaryScheduleForDate,
   isValidDailySummaryLogEntry
 } from './telegram'
 import { api } from '../utils/api'
@@ -21,15 +21,12 @@ export async function triggerDailySummary(customDate, manual = false) {
   const nowParts = getCambodiaNowParts();
   const today = customDate || nowParts.date;
 
-  // Strict duplicate & Sunday guard for automated runs
+  // Strict duplicate, Sunday, public holiday, and vacation guard for automated runs
   if (!manual) {
-    const targetDayOfWeek = customDate
-      ? getCambodiaNowParts(new Date(`${today}T12:00:00+07:00`)).dayOfWeek
-      : nowParts.dayOfWeek;
-    const schedule = getDailySummaryScheduleForDay(targetDayOfWeek);
+    const schedule = getDailySummaryScheduleForDate(today);
     if (!schedule.enabled) {
-      console.log(`[DailySummaryScheduler] Sunday (${today}) auto-dispatch is disabled.`);
-      return { success: true, skippedSunday: true, count: 0 };
+      console.log(`[DailySummaryScheduler] Auto-dispatch skipped on ${today}: ${schedule.label}`);
+      return { success: true, skippedHoliday: true, reason: schedule.label, count: 0 };
     }
 
     const alreadySent = await isDailySummarySentToday(today);
@@ -174,11 +171,11 @@ export function getDailySummarySentLog(date) {
  * - Monday–Friday: 17:00 - 22:00 Cambodia Time (5:00 PM)
  */
 export async function checkAndSendDailySummaryScheduled() {
-  const { hour, date: today, dayOfWeek } = getCambodiaNowParts();
-  const schedule = getDailySummaryScheduleForDay(dayOfWeek);
+  const { hour, date: today } = getCambodiaNowParts();
+  const schedule = getDailySummaryScheduleForDate(today);
 
   if (!schedule.enabled) {
-    return { triggered: false, reason: 'ថ្ងៃអាទិត្យឈប់សម្រាក មិនផ្ញើរបាយការណ៍ស្វ័យប្រវត្តិទេ' };
+    return { triggered: false, reason: `${schedule.label} - មិនផ្ញើរបាយការណ៍ស្វ័យប្រវត្តិទេ` };
   }
 
   if (hour < schedule.startHour || hour >= schedule.endHour) {

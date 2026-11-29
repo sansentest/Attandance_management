@@ -1,18 +1,152 @@
 // ─────────────────────────────────────────────
 // Academic Calendar & School Holiday Engine for Cambodian Schools
-// 1. វិស្សមកាលតូច (Small Vacation): 07 April to 19 April (Khmer New Year)
-// 2. វិស្សមកាលធំ (Big Vacation): 01 September to 31 October (Reopens 01 November)
-// 3. សម្រាកចុងសប្តាហ៍ (Weekend): Sunday (whole day) & Saturday Afternoon (>= 12:00 PM)
+// 1. ថ្ងៃបុណ្យជាតិផ្លូវការតាមប្រតិទិនកម្ពុជា (Khmer Public Holidays via khmer-chhankitek-calendar)
+// 2. វិស្សមកាលតូច (Small Vacation): 07 April to 19 April (Khmer New Year)
+// 3. វិស្សមកាលធំ (Big Vacation): 01 September to 31 October (Reopens 01 November)
+// 4. សម្រាកចុងសប្តាហ៍ (Weekend): Sunday (whole day) & Saturday Afternoon (>= 12:00 PM)
 // ─────────────────────────────────────────────
 
+import { toKhmerLunarDate } from 'khmer-chhankitek-calendar';
+
+const CAMBODIA_TZ = 'Asia/Phnom_Penh';
+
+/**
+ * Resolve calendar components (year, month, day, dayOfWeek, currentMinutes, dateStr)
+ * in Cambodia Time (Asia/Phnom_Penh), regardless of host timezone.
+ */
+export function resolveCambodiaDateParts(dateOrStr = new Date()) {
+  if (typeof dateOrStr === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dateOrStr.trim())) {
+    const [y, m, d] = dateOrStr.trim().split('-').map(Number);
+    const localNoon = new Date(y, m - 1, d, 12, 0, 0);
+    return {
+      year: y,
+      month: m,
+      day: d,
+      dayOfWeek: localNoon.getDay(),
+      currentMinutes: 12 * 60,
+      dateStr: dateOrStr.trim()
+    };
+  }
+
+  const target = dateOrStr instanceof Date ? dateOrStr : new Date(dateOrStr);
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: CAMBODIA_TZ,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23'
+  }).formatToParts(target);
+
+  const weekdayStr = new Intl.DateTimeFormat('en-US', {
+    timeZone: CAMBODIA_TZ,
+    weekday: 'short'
+  }).format(target);
+  const weekdayMap = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
+
+  const get = (type) => parts.find(p => p.type === type)?.value || '0';
+  const year = parseInt(get('year'), 10);
+  const month = parseInt(get('month'), 10);
+  const day = parseInt(get('day'), 10);
+  const hourStr = get('hour') === '24' ? '00' : get('hour');
+  const hour = parseInt(hourStr, 10) || 0;
+  const minute = parseInt(get('minute'), 10) || 0;
+  const dateStr = `${get('year')}-${get('month')}-${get('day')}`;
+  const dayOfWeek = weekdayMap[weekdayStr] ?? new Date(year, month - 1, day, 12, 0, 0).getDay();
+
+  return {
+    year,
+    month,
+    day,
+    dayOfWeek,
+    currentMinutes: hour * 60 + minute,
+    dateStr
+  };
+}
+
+/**
+ * Check if a date is an official Cambodian legal public holiday (type === 'public').
+ * Constructs a local-noon Date from Cambodia YYYY-MM-DD so library lookups work in any timezone.
+ */
+export function getCambodiaPublicHoliday(dateOrStr = new Date()) {
+  try {
+    const { year, month, day, dateStr } = resolveCambodiaDateParts(dateOrStr);
+    const localNoon = new Date(year, month - 1, day, 12, 0, 0);
+    const lunar = toKhmerLunarDate(localNoon);
+    const publicHolidays = (lunar?.holidays || []).filter(h => h && h.type === 'public');
+    if (publicHolidays.length === 0) return null;
+
+    const uniqueNamesKm = [...new Set(publicHolidays.map(h => h.nameKm).filter(Boolean))];
+    const uniqueNamesEn = [...new Set(publicHolidays.map(h => h.nameEn).filter(Boolean))];
+    return {
+      isHoliday: true,
+      date: dateStr,
+      nameKm: uniqueNamesKm.join(' / '),
+      nameEn: uniqueNamesEn.join(' / '),
+      holidays: publicHolidays
+    };
+  } catch (err) {
+    console.warn('[AcademicCalendar] Failed to compute Khmer holiday:', err?.message || err);
+    return null;
+  }
+}
+
+/**
+ * Check Cambodian legal public holidays AND official school vacations (Small & Big Vacation).
+ * Option 2: Skips automated Telegram summary on legal public holidays and school vacations.
+ */
+export function getCambodiaHolidayOrVacation(dateOrStr = new Date()) {
+  const { month, day, dateStr } = resolveCambodiaDateParts(dateOrStr);
+
+  // 1. Official Cambodian Legal Public Holidays (covers Khmer New Year, Pchum Ben, Water Festival, etc.)
+  const publicHoliday = getCambodiaPublicHoliday(dateStr);
+  if (publicHoliday) {
+    return {
+      isOff: true,
+      type: 'PUBLIC_HOLIDAY',
+      title: publicHoliday.nameKm,
+      reason: `ថ្ងៃបុណ្យជាតិ៖ ${publicHoliday.nameKm}`,
+      date: dateStr
+    };
+  }
+
+  // 2. វិស្សមកាលតូច (Small Vacation): April 7 to April 19
+  if (month === 4 && day >= 7 && day <= 19) {
+    return {
+      isOff: true,
+      type: 'SMALL_VACATION',
+      title: 'វិស្សមកាលតូច',
+      reason: 'វិស្សមកាលតូច (០៧ – ១៩ មេសា)',
+      date: dateStr
+    };
+  }
+
+  // 3. វិស្សមកាលធំ (Big Vacation): September 1 to October 31
+  if (month === 9 || month === 10) {
+    return {
+      isOff: true,
+      type: 'BIG_VACATION',
+      title: 'វិស្សមកាលធំ',
+      reason: 'វិស្សមកាលធំ (០១ កញ្ញា – ៣១ តុលា)',
+      date: dateStr
+    };
+  }
+
+  return {
+    isOff: false,
+    type: null,
+    title: null,
+    reason: null,
+    date: dateStr
+  };
+}
+
 export function getSchoolStatus(date = new Date()) {
-  const month = date.getMonth() + 1; // 1 to 12
-  const day = date.getDate(); // 1 to 31
-  const dayOfWeek = date.getDay(); // 0 = Sun, 1 = Mon, ..., 6 = Sat
-  const currentMinutes = date.getHours() * 60 + date.getMinutes();
+  const { month, day, dayOfWeek, currentMinutes, dateStr } = resolveCambodiaDateParts(date);
 
   // 1. វិស្សមកាលធំ (Big Vacation): September 1 to October 31 (reopens Nov 1)
-  if (month === 1 || month === 2) {
+  if (month === 9 || month === 10) {
     return {
       isOpen: false,
       type: 'BIG_VACATION',
@@ -39,7 +173,22 @@ export function getSchoolStatus(date = new Date()) {
     };
   }
 
-  // 3. សម្រាកថ្ងៃអាទិត្យ (Sunday - Whole day)
+  // 3. ថ្ងៃបុណ្យជាតិផ្លូវការ (Cambodian Legal Public Holidays)
+  const publicHoliday = getCambodiaPublicHoliday(dateStr);
+  if (publicHoliday) {
+    return {
+      isOpen: false,
+      type: 'PUBLIC_HOLIDAY',
+      icon: '',
+      badgeText: 'ថ្ងៃបុណ្យជាតិ',
+      title: `ថ្ងៃឈប់សម្រាក៖ ${publicHoliday.nameKm}`,
+      description: `ថ្ងៃនេះជាថ្ងៃបុណ្យឈប់សម្រាកផ្លូវការ (${publicHoliday.nameKm})។ សាលារៀនមិនបើកបង្រៀនទេ។`,
+      reopenDate: 'ថ្ងៃសិក្សាបន្ទាប់',
+      canTakeAttendance: false
+    };
+  }
+
+  // 4. សម្រាកថ្ងៃអាទិត្យ (Sunday - Whole day)
   if (dayOfWeek === 0) {
     return {
       isOpen: false,
@@ -53,7 +202,7 @@ export function getSchoolStatus(date = new Date()) {
     };
   }
 
-  // 4. សម្រាករសៀលថ្ងៃសៅរ៍ (Saturday Afternoon - from 12:00 PM / 720 minutes)
+  // 5. សម្រាករសៀលថ្ងៃសៅរ៍ (Saturday Afternoon - from 12:00 PM / 720 minutes)
   if (dayOfWeek === 6 && currentMinutes >= 720) {
     return {
       isOpen: false,
@@ -67,7 +216,7 @@ export function getSchoolStatus(date = new Date()) {
     };
   }
 
-  // 5. Regular School Session (សាលារៀនបើកដំណើរការធម្មតា)
+  // 6. Regular School Session (សាលារៀនបើកដំណើរការធម្មតា)
   return {
     isOpen: true,
     type: 'REGULAR_DAY',

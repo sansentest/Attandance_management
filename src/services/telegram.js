@@ -3,6 +3,8 @@
 // Ang Roka High School Attendance Management
 // ─────────────────────────────────────────────
 
+import { getCambodiaHolidayOrVacation, resolveCambodiaDateParts } from '../utils/academicCalendar.js';
+
 /**
  * Safely escape characters for Telegram HTML parse mode to prevent injection or formatting breaks
  */
@@ -117,16 +119,68 @@ export function getDailySummaryScheduleForDay(dayOfWeek) {
 }
 
 /**
+ * Full daily summary schedule resolver for a specific date or Date object:
+ * - Sunday (0): Disabled
+ * - Cambodian Legal Public Holidays & School Vacations (Small/Big Vacation): Disabled
+ * - Saturday (6): Starts at 13:00 (1:00 PM ICT)
+ * - Monday–Friday (1–5): Starts at 17:00 (5:00 PM ICT)
+ */
+export function getDailySummaryScheduleForDate(dateOrStr = new Date()) {
+  const { dayOfWeek, dateStr } = resolveCambodiaDateParts(dateOrStr);
+
+  const holidayStatus = getCambodiaHolidayOrVacation(dateStr);
+  if (holidayStatus.isOff && holidayStatus.type === 'PUBLIC_HOLIDAY') {
+    return {
+      enabled: false,
+      reasonType: holidayStatus.type,
+      startHour: null,
+      endHour: null,
+      label: holidayStatus.reason,
+      shortLabel: holidayStatus.title,
+      windowText: 'ថ្ងៃឈប់សម្រាក',
+      holidayName: holidayStatus.title
+    };
+  }
+
+  if (dayOfWeek === 0) {
+    return {
+      ...getDailySummaryScheduleForDay(0),
+      reasonType: 'SUNDAY',
+      holidayName: 'ថ្ងៃអាទិត្យ'
+    };
+  }
+
+  if (holidayStatus.isOff) {
+    return {
+      enabled: false,
+      reasonType: holidayStatus.type,
+      startHour: null,
+      endHour: null,
+      label: holidayStatus.reason,
+      shortLabel: holidayStatus.title,
+      windowText: 'ថ្ងៃឈប់សម្រាក',
+      holidayName: holidayStatus.title
+    };
+  }
+
+  return {
+    ...getDailySummaryScheduleForDay(dayOfWeek),
+    reasonType: dayOfWeek === 6 ? 'SATURDAY' : 'WEEKDAY',
+    holidayName: null
+  };
+}
+
+/**
  * Rejects bogus cloud_cron dispatch logs recorded outside the scheduled window
- * (e.g. a delayed GitHub Actions run arriving after midnight UTC+7 or on Sunday).
+ * (e.g. a delayed GitHub Actions run arriving after midnight UTC+7, on Sunday, or on a holiday).
  */
 export function isValidDailySummaryLogEntry(entry) {
   if (!entry || typeof entry !== 'object') return false;
   if (entry.source === 'cloud_cron' && entry.timestamp) {
     const parsed = new Date(entry.timestamp);
     if (!Number.isNaN(parsed.getTime())) {
-      const { hour, dayOfWeek } = getCambodiaNowParts(parsed);
-      const schedule = getDailySummaryScheduleForDay(dayOfWeek);
+      const { hour } = getCambodiaNowParts(parsed);
+      const schedule = getDailySummaryScheduleForDate(parsed);
       if (!schedule.enabled || hour < schedule.startHour) return false;
     }
   }

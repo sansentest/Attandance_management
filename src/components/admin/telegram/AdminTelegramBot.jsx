@@ -14,7 +14,7 @@ import { triggerDailySummary, isDailySummarySentToday } from '../../../services/
 import { exportTelegramPdf } from './exports/exportTelegramPdf.js'
 import { exportTelegramWord } from './exports/exportTelegramWord.js'
 import { exportTelegramExcel } from './exports/exportTelegramExcel.js'
-import { normalizeTelegramChatId, getCambodiaNowParts, getDailySummaryScheduleForDay } from '../../../services/telegram'
+import { normalizeTelegramChatId, getCambodiaNowParts, getDailySummaryScheduleForDate } from '../../../services/telegram'
 
 const isDummyToken = (t) => {
   if (!t) return false;
@@ -359,9 +359,9 @@ export default function AdminTelegramBot() {
 
       {/* ── Daily Summary Info Card ── */}
       {(() => {
-        const todaySchedule = getDailySummaryScheduleForDay(getCambodiaNowParts().dayOfWeek)
+        const todaySchedule = getDailySummaryScheduleForDate()
         const pendingLabel = !todaySchedule.enabled
-          ? 'ថ្ងៃអាទិត្យ (ឈប់សម្រាក - មិនផ្ញើស្វ័យប្រវត្តិ)'
+          ? `${todaySchedule.label} (មិនផ្ញើស្វ័យប្រវត្តិ)`
           : `រង់ចាំដល់${todaySchedule.label}`
         return (
           <div className="bg-white rounded-2xl p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
@@ -374,7 +374,7 @@ export default function AdminTelegramBot() {
                   របាយការណ៍សង្ខេបវត្តមានប្រចាំថ្ងៃស្វ័យប្រវត្តិ
                 </h4>
                 <p className="text-[11px] sm:text-[12px] text-slate-500 mt-0.5">
-                  ច័ន្ទ–សុក្រ: ម៉ោង ០៥:០០ រសៀល • សៅរ៍: ម៉ោង ០១:០០ រសៀល • អាទិត្យ: ឈប់សម្រាក
+                  ច័ន្ទ–សុក្រ: ម៉ោង ០៥:០០ រសៀល • សៅរ៍: ម៉ោង ០១:០០ រសៀល • អាទិត្យ ថ្ងៃបុណ្យជាតិ និងវិស្សមកាល: មិនផ្ញើស្វ័យប្រវត្តិ
                 </p>
                 <span className={`inline-flex items-center gap-1.5 mt-2 text-[11px] font-bold px-2.5 py-1 rounded-lg  ${summarySentToday
                   ? 'bg-emerald-100 text-emerald-800 border-emerald-300'

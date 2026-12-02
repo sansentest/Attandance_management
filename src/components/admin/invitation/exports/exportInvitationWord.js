@@ -7,6 +7,7 @@
 
 import { getCachedSchoolName } from '../../../../utils/api';
 import { getKhmerLunarDateString } from '../../../../utils/khmerDate';
+import { getInvitationAbsenceStats } from './absenceStats';
 
 const esc = (v) =>
   String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -84,7 +85,7 @@ const WORD_CSS = `
     border-collapse: collapse;
     border: none;
     font-size: 11pt;
-    line-height: 1.65;
+    line-height: 1.54;
   }
   .body-table td {
     font-size: 11pt;
@@ -115,7 +116,7 @@ const WORD_CSS = `
     text-align: justify;
     text-indent: 28pt;
     font-size: 11pt;
-    line-height: 1.8;
+    line-height: 1.6;
   }
   .signature-box {
     margin-top: -2mm;
@@ -171,11 +172,22 @@ function buildWordSingleLetter(student = {}, config = {}) {
   const currentYear = toKhmerNum(today.getFullYear());
   const lunarDateStr = getKhmerLunarDateString(today);
 
-  const parentNameHtml = `លោក/លោកស្រី ${field(20, student.parentName)}`;
+  const guardianName = (student.fatherName && String(student.fatherName).trim())
+    || (student.motherName && String(student.motherName).trim())
+    || (student.parentName && String(student.parentName).trim())
+    || '';
+  const parentNameHtml = `លោក/លោកស្រី ${field(20, guardianName)}`;
   const studentNameHtml = field(20, student.name);
   const genderHtml = field(8, student.gender);
   const ageHtml = field(6, student.age, toKhmerNum);
+  const { days: rawAbsentDays, hours: rawAbsentHours } = getInvitationAbsenceStats(student);
+  const absentDaysHtml = field(6, rawAbsentDays > 0 ? rawAbsentDays : '', toKhmerNum);
+  const absentHoursHtml = field(6, rawAbsentHours > 0 ? rawAbsentHours : '', toKhmerNum);
   const classHtml = field(8, student.class, toKhmerNum);
+  const villageHtml = field(18, student.village);
+  const communeHtml = field(16, student.commune);
+  const districtHtml = field(14, student.district);
+  const provinceHtml = field(12, student.province);
   const refHtml = field(14, config.reference, toKhmerNum);
   const meetingDateHtml = formatMeetingDate(config.meetingDate, config.meetingTime);
 
@@ -217,7 +229,7 @@ function buildWordSingleLetter(student = {}, config = {}) {
             <br />
             ភេទ ${genderHtml} អាយុ ${ageHtml} ឆ្នាំ រៀនថ្នាក់ទី ${classHtml} នៃ${esc(schoolName)}។
             <br />
-            ទីលំនៅបច្ចុប្បន្នភូមិ..........................ឃុំ.....................ស្រុក..............ខេត្ត.........
+            ទីលំនៅបច្ចុប្បន្នភូមិ${villageHtml}ឃុំ${communeHtml}ស្រុក${districtHtml}ខេត្ត${provinceHtml}
             <br />
             <span class="note-text">(បញ្ជាក់៖ប្រសិនបើកូនលោក/លោកស្រីឈប់រៀនហើយ ពុំចាំបាច់អញ្ជើញមកទេ)</span>
           </td>
@@ -226,7 +238,7 @@ function buildWordSingleLetter(student = {}, config = {}) {
           <td class="col-label">- ដើម្បីចូលរួម</td>
           <td class="col-colon">៖</td>
           <td>
-            ទទួលនូវព័ត៌មានមួយចំនួនដែលពាក់ព័ន្ធនឹងអវត្តមានកូនរបស់លោក/លោកស្រី។
+            ទទួលនូវព័ត៌មានមួយចំនួនដែលពាក់ព័ន្ធនឹងអវត្តមានកូនរបស់លោក/លោកស្រី (អវត្តមានសរុប ${absentDaysHtml} ថ្ងៃ ស្មើនឹង ${absentHoursHtml} ម៉ោង)។
           </td>
         </tr>
         <tr>
@@ -257,7 +269,7 @@ function buildWordSingleLetter(student = {}, config = {}) {
     <!-- Signature Area -->
     <div class="signature-box" style="margin-top: 2mm; text-align: right;">
       <p class="muol text-sig-role" style="font-size: 12.5pt; margin: 0; margin-right: 20mm; text-align: right;">នាយកសាលា</p>
-      <div style="height: 40pt; line-height: 40pt; font-size: 1pt;">&nbsp;</div>
+      <div style="height: 32pt; line-height: 32pt; font-size: 1pt;">&nbsp;</div>
     </div>
   `;
 }

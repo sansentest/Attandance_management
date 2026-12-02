@@ -7,6 +7,7 @@
 
 import { getCachedSchoolName } from '../../../../utils/api.js';
 import { getKhmerLunarDateString } from '../../../../utils/khmerDate.js';
+import { formatStudentAddress } from './exportStudentsPdf.js';
 
 const esc = (v) =>
   String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -19,7 +20,7 @@ const KH_MONTHS = ['មករា', 'កុម្ភៈ', 'មីនា', 'មេ
 const WORD_CSS = `
   @page WordSection1 {
     size: 841.9pt 595.3pt; /* A4 Landscape */
-    margin: 34.0pt 42.5pt 34.0pt 42.5pt; /* ~12mm top/bottom, 15mm left/right */
+    margin: 28.3pt 28.3pt 28.3pt 28.3pt; /* ~10mm margins */
     mso-header-margin: 0pt;
     mso-footer-margin: 0pt;
     mso-paper-source: 0;
@@ -82,13 +83,14 @@ const WORD_CSS = `
     width: 100%;
     border-collapse: collapse;
     table-layout: fixed;
-    font-size: 9.5pt;
+    font-size: 7.5pt;
     border: 0.75pt solid #000000;
   }
   table.data-table th, table.data-table td {
     border: 0.75pt solid #000000;
-    padding: 4.5px 4px;
+    padding: 3px 2.5px;
     vertical-align: middle;
+    word-wrap: break-word;
   }
   table.data-table th {
     background-color: #ededed;
@@ -202,19 +204,27 @@ export function exportStudentsWord({
     .map((s, idx) => {
       const isFemale = s.gender === 'F' || s.gender === 'ស្រី';
       const genderStr = isFemale ? 'ស្រី' : 'ប្រុស';
-      const statusStr = s.status === 'active' || !s.status ? 'កំពុងសិក្សា' : s.status === 'suspended' ? 'ផ្អាកការសិក្សា' : 'ប្តូរសាលា';
+      const statusStr = s.status === 'active' || !s.status ? 'កំពុងសិក្សា' : s.status === 'suspended' ? 'ផ្អាកការសិក្សា' : (s.status === 'dropped' || s.status === 'dropout') ? 'ឈប់រៀន' : 'ប្តូរសាលា';
+      const pobStr = formatStudentAddress(s.pobVillage, s.pobCommune, s.pobDistrict, s.pobProvince, 'ឃុំ/សង្កាត់');
+      const currentAddrStr = formatStudentAddress(s.village, s.commune, s.district, s.province, 'ឃុំ');
 
       return `
       <tr>
         <td class="text-center">${toKhmerNum(idx + 1)}</td>
         <td class="text-center" style="font-weight: bold;">${esc(s.id || s.studentId || '')}</td>
-        <td class="text-left" style="font-weight: bold; padding-left: 6px;">${esc(s.name || '')}</td>
+        <td class="text-left" style="font-weight: bold; padding-left: 3px;">${esc(s.name || '')}</td>
         <td class="text-center">${genderStr}</td>
         <td class="text-center" style="font-weight: bold;">${toKhmerNum(s.class || s.className || '')}</td>
         <td class="text-center">${toKhmerNum(s.dob || '-')}</td>
+        <td class="text-left" style="padding-left: 3px;">${esc(pobStr)}</td>
         <td class="text-center">${toKhmerNum(s.phone || '-')}</td>
-        <td class="text-left" style="padding-left: 6px;">${esc(s.parentName || '-')}</td>
-        <td class="text-center">${toKhmerNum(s.parentPhone || '-')}</td>
+        <td class="text-left" style="padding-left: 3px;">${esc(s.fatherName || '-')}</td>
+        <td class="text-left" style="padding-left: 3px;">${esc(s.fatherJob || '-')}</td>
+        <td class="text-center">${toKhmerNum(s.fatherPhone || '-')}</td>
+        <td class="text-left" style="padding-left: 3px;">${esc(s.motherName || '-')}</td>
+        <td class="text-left" style="padding-left: 3px;">${esc(s.motherJob || '-')}</td>
+        <td class="text-center">${toKhmerNum(s.motherPhone || '-')}</td>
+        <td class="text-left" style="padding-left: 3px;">${esc(currentAddrStr)}</td>
         <td class="text-center">${statusStr}</td>
       </tr>
     `;
@@ -245,16 +255,26 @@ export function exportStudentsWord({
     <table class="data-table">
       <thead>
         <tr>
-          <th style="width: 38px;">ល.រ</th>
-          <th style="width: 75px;">អត្តលេខ</th>
-          <th style="width: 170px;">គោត្តនាម - នាម</th>
-          <th style="width: 48px;">ភេទ</th>
-          <th style="width: 55px;">ថ្នាក់</th>
-          <th style="width: 95px;">ថ្ងៃខែឆ្នាំកំណើត</th>
-          <th style="width: 100px;">លេខទូរស័ព្ទ</th>
-          <th style="width: 160px;">ឈ្មោះអាណាព្យាបាល</th>
-          <th style="width: 105px;">ទូរស័ព្ទអាណាព្យាបាល</th>
-          <th style="width: 85px;">ស្ថានភាព</th>
+          <th rowspan="2" style="width: 2.5%;">ល.រ</th>
+          <th rowspan="2" style="width: 5%;">អត្តលេខ</th>
+          <th rowspan="2" style="width: 9%;">គោត្តនាម - នាម</th>
+          <th rowspan="2" style="width: 3%;">ភេទ</th>
+          <th rowspan="2" style="width: 3%;">ថ្នាក់</th>
+          <th rowspan="2" style="width: 6%;">ថ្ងៃកំណើត</th>
+          <th rowspan="2" style="width: 11%; background-color: #d9d9d9;">ទីកន្លែងកំណើត</th>
+          <th rowspan="2" style="width: 6.5%;">លេខទូរស័ព្ទ</th>
+          <th colspan="2" style="background-color: #f8cbad;">ឪពុក</th>
+          <th rowspan="2" style="width: 6.5%; background-color: #f8cbad;">លេខទូរស័ព្ទ</th>
+          <th colspan="2" style="background-color: #f8cbad;">ម្តាយ</th>
+          <th rowspan="2" style="width: 6.5%; background-color: #f8cbad;">លេខទូរស័ព្ទ</th>
+          <th rowspan="2" style="width: 11%;">ទីលំនៅបច្ចុប្បន្ន</th>
+          <th rowspan="2" style="width: 4%;">ស្ថានភាព</th>
+        </tr>
+        <tr>
+          <th style="width: 7.5%; background-color: #f8cbad;">គោត្តនាម និងនាម</th>
+          <th style="width: 5.5%; background-color: #f8cbad;">មុខរបរ</th>
+          <th style="width: 7.5%; background-color: #f8cbad;">គោត្តនាម និងនាម</th>
+          <th style="width: 5.5%; background-color: #f8cbad;">មុខរបរ</th>
         </tr>
       </thead>
       <tbody>

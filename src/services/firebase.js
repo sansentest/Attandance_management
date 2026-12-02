@@ -167,7 +167,7 @@ export async function getStudentsFromFirestore(className = '12A', force = false)
           return parsed;
         }
       }
-    } catch (e) {}
+    } catch (e) { }
   }
 
   if (!db) return [];
@@ -180,7 +180,7 @@ export async function getStudentsFromFirestore(className = '12A', force = false)
       _classStudentsCache[className] = { data: [], time: now };
       try {
         localStorage.setItem(`school_roster_cache_${className}`, JSON.stringify([]));
-      } catch (e) {}
+      } catch (e) { }
       return [];
     }
 
@@ -189,7 +189,7 @@ export async function getStudentsFromFirestore(className = '12A', force = false)
     _classStudentsCache[className] = { data: students, time: now };
     try {
       localStorage.setItem(`school_roster_cache_${className}`, JSON.stringify(students));
-    } catch (e) {}
+    } catch (e) { }
     return students;
   } catch (err) {
     console.error('[Firebase] Failed to fetch students from Firestore:', err);
@@ -719,7 +719,7 @@ export async function getAllAttendanceRecordsFromFirestore(force = false) {
           return parsed;
         }
       }
-    } catch (e) {}
+    } catch (e) { }
   }
   if (!db) return [];
   try {
@@ -749,7 +749,7 @@ export async function getAllAttendanceRecordsFromFirestore(force = false) {
     _memoryCache.attendance.time = Date.now();
     try {
       localStorage.setItem('school_attendance_records', JSON.stringify(records));
-    } catch (e) {}
+    } catch (e) { }
     return records;
   } catch (err) {
     console.error('[Firebase] getAllAttendanceRecords error:', err);
@@ -996,7 +996,7 @@ export async function getAdminDashboardStatsFromFirestore(force = false, scopeCl
           return parsed;
         }
       }
-    } catch (e) {}
+    } catch (e) { }
   }
 
   if (scopeClass === '__NONE__') {
@@ -1018,7 +1018,7 @@ export async function getAdminDashboardStatsFromFirestore(force = false, scopeCl
       if (!scopeClass) {
         localStorage.setItem('school_dashboard_cache_time', String(savedAt));
       }
-    } catch (e) {}
+    } catch (e) { }
     return result;
   } catch (err) {
     console.error('[Firebase] getAdminDashboardStats error:', err);
@@ -1046,7 +1046,7 @@ export async function getAllStudentsFromFirestore(force = false) {
           return parsed;
         }
       }
-    } catch (e) {}
+    } catch (e) { }
   }
   if (!db) return [];
   try {
@@ -1073,9 +1073,25 @@ export async function getAllStudentsFromFirestore(force = false) {
         class: cls,
         className: cls,
         dob: data.dob || '2006-01-01',
+        pobVillage: data.pobVillage || '',
+        pobCommune: data.pobCommune || '',
+        pobDistrict: data.pobDistrict || '',
+        pobProvince: data.pobProvince || '',
         phone: data.phone || '',
+        fatherName: data.fatherName || '',
+        fatherJob: data.fatherJob || '',
+        fatherPhone: data.fatherPhone || '',
+        motherName: data.motherName || '',
+        motherJob: data.motherJob || '',
+        motherPhone: data.motherPhone || '',
+        village: data.village || '',
+        commune: data.commune || '',
+        district: data.district || '',
+        province: data.province || '',
         parentName: data.parentName || '',
         parentPhone: data.parentPhone || '',
+        previousClass: data.previousClass || '',
+        classHistory: Array.isArray(data.classHistory) ? data.classHistory : [],
         status: data.status || 'active'
       });
     });
@@ -1085,7 +1101,7 @@ export async function getAllStudentsFromFirestore(force = false) {
     try {
       localStorage.setItem('school_students_cache', JSON.stringify(students));
       localStorage.setItem('school_students_cache_time', String(savedAt));
-    } catch (e) {}
+    } catch (e) { }
     return students;
   } catch (err) {
     console.error('[Firebase] getAllStudentsFromFirestore error:', err);
@@ -1098,7 +1114,8 @@ export async function saveStudentToFirestore(studentData) {
   try {
     const sId = String(studentData.id || studentData.studentId).trim();
     const cls = String(studentData.class || studentData.className || '12A').trim();
-    const docId = `${cls}_${sId}`;
+    const existingDocId = studentData.docId ? String(studentData.docId).trim() : '';
+    const docId = existingDocId || `${cls}_${sId}`;
     const docRef = doc(db, COL_STUDENTS, docId);
 
     const payload = {
@@ -1109,17 +1126,35 @@ export async function saveStudentToFirestore(studentData) {
       class: cls,
       className: cls,
       dob: studentData.dob || '',
+      pobVillage: studentData.pobVillage || '',
+      pobCommune: studentData.pobCommune || '',
+      pobDistrict: studentData.pobDistrict || '',
+      pobProvince: studentData.pobProvince || '',
       phone: studentData.phone || '',
-      parentName: studentData.parentName || '',
-      parentPhone: studentData.parentPhone || '',
+      fatherName: studentData.fatherName || '',
+      fatherJob: studentData.fatherJob || '',
+      fatherPhone: studentData.fatherPhone || '',
+      motherName: studentData.motherName || '',
+      motherJob: studentData.motherJob || '',
+      motherPhone: studentData.motherPhone || '',
+      village: studentData.village || '',
+      commune: studentData.commune || '',
+      district: studentData.district || '',
+      province: studentData.province || '',
       status: studentData.status || 'active',
       updatedAt: serverTimestamp()
     };
+    if (studentData.previousClass !== undefined) {
+      payload.previousClass = studentData.previousClass;
+    }
+    if (Array.isArray(studentData.classHistory)) {
+      payload.classHistory = studentData.classHistory;
+    }
 
     await setDoc(docRef, payload, { merge: true });
     invalidateFirebaseCache('students');
     invalidateFirebaseCache('discipline');
-    return { success: true, data: payload };
+    return { success: true, data: { ...payload, docId } };
   } catch (err) {
     console.error('[Firebase] saveStudentToFirestore error:', err);
     return { success: false, error: err.message };
@@ -1190,35 +1225,111 @@ export async function deleteMultipleStudentsFromFirestore(studentIds = []) {
 export async function importMultipleStudentsToFirestore(studentsList = []) {
   if (!db || studentsList.length === 0) return { success: false, error: 'Empty list' };
   try {
-    const batch = writeBatch(db);
-    studentsList.forEach(student => {
-      const sId = String(student.id || student.studentId).trim();
-      const cls = String(student.class || student.className || '12A').trim();
-      const docId = `${cls}_${sId}`;
-      const docRef = doc(db, COL_STUDENTS, docId);
+    const BATCH_LIMIT = 450;
+    for (let i = 0; i < studentsList.length; i += BATCH_LIMIT) {
+      const chunk = studentsList.slice(i, i + BATCH_LIMIT);
+      const batch = writeBatch(db);
+      chunk.forEach(student => {
+        const sId = String(student.id || student.studentId).trim();
+        const cls = String(student.class || student.className || '12A').trim();
+        const existingDocId = String(student._existingDocId || student.docId || '').trim();
+        const docId = existingDocId || `${cls}_${sId}`;
+        const docRef = doc(db, COL_STUDENTS, docId);
 
-      batch.set(docRef, {
-        id: sId,
-        studentId: sId,
-        name: student.name,
-        gender: student.gender || 'M',
-        class: cls,
-        className: cls,
-        dob: student.dob || '',
-        phone: student.phone || '',
-        parentName: student.parentName || '',
-        parentPhone: student.parentPhone || '',
-        status: student.status || 'active',
-        createdAt: serverTimestamp()
-      }, { merge: true });
-    });
+        const docPayload = {
+          id: sId,
+          studentId: sId,
+          name: student.name,
+          gender: student.gender || 'M',
+          class: cls,
+          className: cls,
+          dob: student.dob || '',
+          pobVillage: student.pobVillage || '',
+          pobCommune: student.pobCommune || '',
+          pobDistrict: student.pobDistrict || '',
+          pobProvince: student.pobProvince || '',
+          phone: student.phone || '',
+          fatherName: student.fatherName || '',
+          fatherJob: student.fatherJob || '',
+          fatherPhone: student.fatherPhone || '',
+          motherName: student.motherName || '',
+          motherJob: student.motherJob || '',
+          motherPhone: student.motherPhone || '',
+          village: student.village || '',
+          commune: student.commune || '',
+          district: student.district || '',
+          province: student.province || '',
+          status: student.status || 'active',
+          updatedAt: serverTimestamp()
+        };
+        if (student.previousClass !== undefined) {
+          docPayload.previousClass = student.previousClass;
+        }
+        if (Array.isArray(student.classHistory)) {
+          docPayload.classHistory = student.classHistory;
+        }
+        if (!student._isUpdate) {
+          docPayload.createdAt = serverTimestamp();
+        }
 
-    await batch.commit();
+        batch.set(docRef, docPayload, { merge: true });
+      });
+
+      await batch.commit();
+    }
     invalidateFirebaseCache('students');
     invalidateFirebaseCache('discipline');
     return { success: true, count: studentsList.length };
   } catch (err) {
     console.error('[Firebase] importMultipleStudents error:', err);
+    return { success: false, error: err.message };
+  }
+}
+
+export async function transferStudentsClassInFirestore(updates = []) {
+  if (!db || updates.length === 0) return { success: false, error: 'Empty transfer list' };
+  try {
+    // Resolve existing docIds if any update item omitted docId so we never create duplicates
+    const missingDocId = updates.some(u => !u.docId);
+    const docIdByStudentId = new Map();
+    if (missingDocId) {
+      const existing = await getAllStudentsFromFirestore(false);
+      (existing || []).forEach(s => {
+        if (s?.id && s?.docId) {
+          docIdByStudentId.set(String(s.id).trim().toLowerCase(), s.docId);
+        }
+      });
+    }
+
+    const BATCH_LIMIT = 450;
+    for (let i = 0; i < updates.length; i += BATCH_LIMIT) {
+      const chunk = updates.slice(i, i + BATCH_LIMIT);
+      const batch = writeBatch(db);
+      chunk.forEach(item => {
+        const sId = String(item.id || item.studentId).trim();
+        const cls = String(item.class || item.className || '').trim();
+        if (!sId || !cls) return;
+        const resolvedDocId = String(
+          item.docId || docIdByStudentId.get(sId.toLowerCase()) || `${cls}_${sId}`
+        ).trim();
+        const docRef = doc(db, COL_STUDENTS, resolvedDocId);
+        batch.set(docRef, {
+          id: sId,
+          studentId: sId,
+          class: cls,
+          className: cls,
+          previousClass: item.previousClass || '',
+          classHistory: Array.isArray(item.classHistory) ? item.classHistory : [],
+          updatedAt: serverTimestamp()
+        }, { merge: true });
+      });
+      await batch.commit();
+    }
+    invalidateFirebaseCache('students');
+    invalidateFirebaseCache('discipline');
+    return { success: true, count: updates.length };
+  } catch (err) {
+    console.error('[Firebase] transferStudentsClassInFirestore error:', err);
     return { success: false, error: err.message };
   }
 }
@@ -1329,16 +1440,16 @@ export async function getStudentDisciplineTrackingFromFirestore(force = false) {
 
       const cycleRecList = lastResolution && lastResolution.resolvedDate
         ? recList.filter(r => {
-            const rDate = r.date || '';
-            if (rDate > lastResolution.resolvedDate) return true;
-            if (rDate === lastResolution.resolvedDate) {
-              const rTime = getTimestampMillis(r.createdAt);
-              if (rTime && lastResTime) {
-                return rTime > lastResTime;
-              }
+          const rDate = r.date || '';
+          if (rDate > lastResolution.resolvedDate) return true;
+          if (rDate === lastResolution.resolvedDate) {
+            const rTime = getTimestampMillis(r.createdAt);
+            if (rTime && lastResTime) {
+              return rTime > lastResTime;
             }
-            return false;
-          })
+          }
+          return false;
+        })
         : recList;
 
       // 1. Overall cumulative totals (Lifetime)
@@ -1414,9 +1525,23 @@ export async function getStudentDisciplineTrackingFromFirestore(force = false) {
         gender: student.gender || 'M',
         class: student.class || student.className || '12A',
         dob: student.dob || '',
+        pobVillage: student.pobVillage || '',
+        pobCommune: student.pobCommune || '',
+        pobDistrict: student.pobDistrict || '',
+        pobProvince: student.pobProvince || '',
         phone: student.phone || '',
-        parentName: student.parentName || '',
-        parentPhone: student.parentPhone || '',
+        fatherName: student.fatherName || '',
+        fatherJob: student.fatherJob || '',
+        fatherPhone: student.fatherPhone || '',
+        motherName: student.motherName || '',
+        motherJob: student.motherJob || '',
+        motherPhone: student.motherPhone || '',
+        parentName: student.fatherName || student.motherName || student.parentName || '',
+        parentPhone: student.fatherPhone || student.motherPhone || student.parentPhone || '',
+        village: student.village || '',
+        commune: student.commune || '',
+        district: student.district || '',
+        province: student.province || '',
         status: student.status || 'active',
         // Cycle counts (used for discipline triggers & resets)
         absent: cycleAbsentDays,
@@ -1696,7 +1821,7 @@ export async function getClassesFromFirestore(force = false) {
           return parsed;
         }
       }
-    } catch (e) {}
+    } catch (e) { }
   }
   if (!db) return [];
   try {
@@ -1707,7 +1832,7 @@ export async function getClassesFromFirestore(force = false) {
     if (snap.empty) {
       _memoryCache.classes.data = [];
       _memoryCache.classes.time = Date.now();
-      try { localStorage.setItem('school_classes_cache', JSON.stringify([])); } catch (e) {}
+      try { localStorage.setItem('school_classes_cache', JSON.stringify([])); } catch (e) { }
       return [];
     }
 
@@ -1735,7 +1860,7 @@ export async function getClassesFromFirestore(force = false) {
     });
     _memoryCache.classes.data = classes;
     _memoryCache.classes.time = Date.now();
-    try { localStorage.setItem('school_classes_cache', JSON.stringify(classes)); } catch (e) {}
+    try { localStorage.setItem('school_classes_cache', JSON.stringify(classes)); } catch (e) { }
     return classes;
   } catch (err) {
     console.error('[Firebase] getClasses error:', err);
@@ -1802,7 +1927,7 @@ export async function deleteTimetableFromFirestore(classKey) {
     return { success: false, error: err.message };
   }
 }
-  
+
 
 export async function getSubjectsFromFirestore(force = false) {
   const now = Date.now();
@@ -1821,7 +1946,7 @@ export async function getSubjectsFromFirestore(force = false) {
           return parsed;
         }
       }
-    } catch (e) {}
+    } catch (e) { }
   }
   if (!db) return [];
   try {
@@ -1831,7 +1956,7 @@ export async function getSubjectsFromFirestore(force = false) {
     if (snap.empty) {
       _memoryCache.subjects.data = [];
       _memoryCache.subjects.time = Date.now();
-      try { localStorage.setItem('school_subjects_cache', JSON.stringify([])); } catch (e) {}
+      try { localStorage.setItem('school_subjects_cache', JSON.stringify([])); } catch (e) { }
       return [];
     }
 
@@ -1841,7 +1966,7 @@ export async function getSubjectsFromFirestore(force = false) {
     });
     _memoryCache.subjects.data = subjects;
     _memoryCache.subjects.time = Date.now();
-    try { localStorage.setItem('school_subjects_cache', JSON.stringify(subjects)); } catch (e) {}
+    try { localStorage.setItem('school_subjects_cache', JSON.stringify(subjects)); } catch (e) { }
     return subjects;
   } catch (err) {
     console.error('[Firebase] getSubjects error:', err);
@@ -1910,7 +2035,7 @@ export async function getUsersFromFirestore(force = false) {
 
     if (snap.empty) {
       const initialAdmin = { ...DEFAULT_USERS[0], updatedAt: serverTimestamp() };
-      saveUserToFirestore(initialAdmin).catch(() => {});
+      saveUserToFirestore(initialAdmin).catch(() => { });
       _memoryCache.users.data = [initialAdmin];
       _memoryCache.users.time = Date.now();
       return [initialAdmin];
@@ -1924,7 +2049,7 @@ export async function getUsersFromFirestore(force = false) {
     const hasAdmin = users.some(u => u.role === 'admin' || u.username === 'admin');
     if (!hasAdmin) {
       const initialAdmin = { ...DEFAULT_USERS[0], updatedAt: serverTimestamp() };
-      saveUserToFirestore(initialAdmin).catch(() => {});
+      saveUserToFirestore(initialAdmin).catch(() => { });
       users.unshift(initialAdmin);
     }
 
@@ -2009,7 +2134,7 @@ export async function getTimetablesFromFirestore(classId = null, force = false) 
           }
         }
       }
-    } catch (e) {}
+    } catch (e) { }
   }
 
   if (!db) {
@@ -2042,7 +2167,7 @@ export async function getTimetablesFromFirestore(classId = null, force = false) 
         if (clean !== classId) cache[clean] = slots;
         if (khmer !== classId) cache[khmer] = slots;
         localStorage.setItem('school_timetable_cache', JSON.stringify(cache));
-      } catch (e) {}
+      } catch (e) { }
 
       if (!_memoryCache.timetables.data) _memoryCache.timetables.data = {};
       _memoryCache.timetables.data[classId] = slots;
@@ -2070,7 +2195,7 @@ export async function getTimetablesFromFirestore(classId = null, force = false) 
 
     try {
       localStorage.setItem('school_timetable_cache', JSON.stringify(timetableMap));
-    } catch (e) {}
+    } catch (e) { }
 
     return timetableMap;
   } catch (err) {
@@ -2106,7 +2231,7 @@ export async function saveTimetableToFirestore(classId, slots) {
       localStorage.setItem(`school_timetable_time_${classId}`, String(now));
       localStorage.setItem(`school_timetable_time_${clean}`, String(now));
       localStorage.setItem('school_timetable_cache_time', String(now));
-    } catch (e) {}
+    } catch (e) { }
 
     return { success: true };
   } catch (err) {
@@ -2736,7 +2861,7 @@ export async function getMonthlyBackupsFromFirestore() {
       cloudList.sort((a, b) => (b.monthKey || '').localeCompare(a.monthKey || ''));
       try {
         localStorage.setItem('school_monthly_backups_list', JSON.stringify(cloudList));
-      } catch {}
+      } catch { }
       return cloudList;
     }
   } catch (err) {
@@ -2751,7 +2876,7 @@ export async function getMonthlyBackupPayload(monthKey) {
   try {
     const raw = localStorage.getItem(`school_monthly_payload_${monthKey}`);
     if (raw) return JSON.parse(raw);
-  } catch {}
+  } catch { }
 
   // 2. Check Firestore
   if (db) {
@@ -2789,7 +2914,7 @@ export async function deleteMonthlyBackupFromFirestore(backupId, monthKey) {
     if (monthKey) {
       localStorage.removeItem(`school_monthly_payload_${monthKey}`);
     }
-  } catch {}
+  } catch { }
 
   return { success: true };
 }
@@ -2945,13 +3070,13 @@ export async function wipeAllDatabaseDataFromFirestore() {
           await setDoc(adminRef, {
             id: 'USR-ADMIN',
             name: 'អ្នកគ្រប់គ្រងប្រព័ន្ធ',
-            username: 'admin',
+            username: 'ark_admin',
             role: 'admin',
             class: 'ALL',
             status: 'active',
             email: 'admin@angroka.edu.kh',
             phone: '012 345 678',
-            password: 'admin123',
+            password: 'attendace_ark_56789$',
             lastLogin: 'មិនទាន់ចូលប្រើ',
             createdAt: serverTimestamp()
           });

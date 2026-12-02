@@ -3,6 +3,7 @@ import { Settings, Save, Mail, Printer, CheckCircle2, Search, Filter, Calendar, 
 import InvitationLetterPrint from './InvitationLetterPrint';
 import { exportInvitationPdf } from './exports/exportInvitationPdf';
 import { exportInvitationWord } from './exports/exportInvitationWord';
+import { getInvitationAbsenceStats } from './exports/absenceStats';
 import { api, getCachedSchoolName } from '../../../utils/api';
 import {
   isSuperAdmin,
@@ -136,33 +137,114 @@ export default function AdminInvitationLetters({ session, teacherRestricted = fa
     }
   };
 
+  const normName = (v) => String(v || '').replace(/[\s\u200B]+/g, ' ').trim().toLowerCase();
+
+  const resolveHours = (...sources) => {
+    for (const src of sources) {
+      if (!src || typeof src !== 'object') continue;
+      const { hours } = getInvitationAbsenceStats(src);
+      if (hours > 0) return hours;
+    }
+    return 0;
+  };
+
   const fetchInvitationData = async () => {
     setIsRefreshing(true);
     try {
-      const [invRes, discRes, stuRes] = await Promise.all([
+      const [invRes, discRes, stuRes, resRes] = await Promise.all([
         api('invitation.getAll'),
         api('discipline.getTracking', { force: true }),
-        api('students.getAll')
+        api('students.getAll'),
+        api('discipline.getResolutions')
       ]);
-
-      const historyData = invRes && invRes.success && Array.isArray(invRes.data) ? invRes.data : [];
-      const rawNormalizedHistory = historyData.map(h => ({
-        ...h,
-        id: h.id || `inv_${h.studentId || Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
-        studentId: h.studentId || h.id,
-        status: h.status || (h.resolvedDate ? 'RESOLVED' : 'UNRESOLVED'),
-        cycle: Number(h.cycle) || 1
-      }));
-      const normalizedHistory = filterByTeacherScope(rawNormalizedHistory, session, h => h.class || h.className);
-      setPrintedHistory(normalizedHistory);
 
       const allStudents = stuRes && stuRes.success && Array.isArray(stuRes.data) ? stuRes.data : [];
       const studentMap = new Map();
       allStudents.forEach(s => {
         if (s.id) studentMap.set(String(s.id).toLowerCase(), s);
         if (s.studentId) studentMap.set(String(s.studentId).toLowerCase(), s);
-        if (s.name) studentMap.set(String(s.name).trim().toLowerCase(), s);
+        if (s.name) {
+          studentMap.set(String(s.name).trim().toLowerCase(), s);
+          studentMap.set(normName(s.name), s);
+        }
       });
+
+      const trackingList = discRes && discRes.success && Array.isArray(discRes.data) ? discRes.data : [];
+      const trackingMap = new Map();
+      trackingList.forEach(t => {
+        if (t.id) trackingMap.set(String(t.id).toLowerCase(), t);
+        if (t.studentId) trackingMap.set(String(t.studentId).toLowerCase(), t);
+        if (t.name) {
+          trackingMap.set(String(t.name).trim().toLowerCase(), t);
+          trackingMap.set(normName(t.name), t);
+        }
+      });
+
+      const resolutionsList = resRes && resRes.success && Array.isArray(resRes.data) ? resRes.data : [];
+      const resolutionMap = new Map();
+      resolutionsList.forEach(r => {
+        if (r.studentId) resolutionMap.set(String(r.studentId).toLowerCase(), r);
+        if (r.studentName) {
+          resolutionMap.set(String(r.studentName).trim().toLowerCase(), r);
+          resolutionMap.set(normName(r.studentName), r);
+        }
+      });
+
+      const historyData = invRes && invRes.success && Array.isArray(invRes.data) ? invRes.data : [];
+      const rawNormalizedHistory = historyData.map(h => {
+        const sid = String(h.studentId || h.id || '').toLowerCase();
+        const sname = String(h.name || '').trim().toLowerCase();
+        const snorm = normName(h.name);
+        const info = studentMap.get(sid) || studentMap.get(sname) || studentMap.get(snorm) || {};
+        const infoId = info.id ? String(info.id).toLowerCase() : '';
+        const infoStuId = info.studentId ? String(info.studentId).toLowerCase() : '';
+        const trackInfo =
+          trackingMap.get(sid) ||
+          (infoId && trackingMap.get(infoId)) ||
+          (infoStuId && trackingMap.get(infoStuId)) ||
+          trackingMap.get(sname) ||
+          trackingMap.get(snorm) ||
+          {};
+        const resInfo =
+          resolutionMap.get(sid) ||
+          (infoId && resolutionMap.get(infoId)) ||
+          (infoStuId && resolutionMap.get(infoStuId)) ||
+          resolutionMap.get(sname) ||
+          resolutionMap.get(snorm) ||
+          {};
+        const status = h.status || (h.resolvedDate ? 'RESOLVED' : 'UNRESOLVED');
+        const resolvedAbsences = status === 'UNRESOLVED' && Number(trackInfo.absent) > 0
+          ? Number(trackInfo.absent)
+          : (Number(h.absences) || Number(h.absent) || Number(trackInfo.absent) || Number(resInfo.absentAtResolution) || 0);
+        const resolvedAbsentHours = status === 'UNRESOLVED' && Number(trackInfo.absentHours) > 0
+          ? Number(trackInfo.absentHours)
+          : (Number(h.absentHours) || Number(trackInfo.absentHours) || resolveHours(h, trackInfo, resInfo));
+        const resolvedTotalHours = status === 'UNRESOLVED'
+          ? resolveHours(trackInfo, h, resInfo)
+          : resolveHours(h, resInfo, trackInfo);
+        return {
+          ...h,
+          id: h.id || `inv_${h.studentId || Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+          studentId: h.studentId || h.id,
+          fatherName: h.fatherName || info.fatherName || '',
+          fatherPhone: h.fatherPhone || info.fatherPhone || '',
+          motherName: h.motherName || info.motherName || '',
+          motherPhone: h.motherPhone || info.motherPhone || '',
+          parentName: h.fatherName || info.fatherName || h.motherName || info.motherName || h.parentName || info.parentName || '',
+          parentPhone: h.fatherPhone || info.fatherPhone || h.motherPhone || info.motherPhone || h.parentPhone || info.parentPhone || '',
+          village: h.village || info.village || '',
+          commune: h.commune || info.commune || '',
+          district: h.district || info.district || '',
+          province: h.province || info.province || '',
+          absences: resolvedAbsences,
+          absentHours: resolvedAbsentHours,
+          totalHours: resolvedTotalHours,
+          status,
+          cycle: Number(h.cycle) || 1
+        };
+      });
+      const normalizedHistory = filterByTeacherScope(rawNormalizedHistory, session, h => h.class || h.className);
+      setPrintedHistory(normalizedHistory);
 
       if (discRes && discRes.success && Array.isArray(discRes.data)) {
         const scopedDisciplineData = filterByTeacherScope(discRes.data, session, s => s.class || s.className);
@@ -184,7 +266,8 @@ export default function AdminInvitationLetters({ session, teacherRestricted = fa
           .map(s => {
             const sid = String(s.id || s.studentId || '').toLowerCase();
             const sname = String(s.name || '').trim().toLowerCase();
-            const info = studentMap.get(sid) || studentMap.get(sname) || {};
+            const snorm = normName(s.name);
+            const info = studentMap.get(sid) || studentMap.get(sname) || studentMap.get(snorm) || {};
             
             let age = s.age || info.age || '';
             if (!age && info.dob) {
@@ -201,9 +284,19 @@ export default function AdminInvitationLetters({ session, teacherRestricted = fa
               gender: (s.gender === 'F' || info.gender === 'F' || s.gender === 'ស្រី' || info.gender === 'ស្រី') ? 'ស្រី' : 'ប្រុស',
               age: age || '',
               class: s.class || s.className || info.class || '',
-              parentName: s.parentName || info.parentName || '',
-              parentPhone: s.parentPhone || info.parentPhone || '',
+              fatherName: s.fatherName || info.fatherName || '',
+              fatherPhone: s.fatherPhone || info.fatherPhone || '',
+              motherName: s.motherName || info.motherName || '',
+              motherPhone: s.motherPhone || info.motherPhone || '',
+              parentName: s.fatherName || info.fatherName || s.motherName || info.motherName || s.parentName || info.parentName || '',
+              parentPhone: s.fatherPhone || info.fatherPhone || s.motherPhone || info.motherPhone || s.parentPhone || info.parentPhone || '',
+              village: s.village || info.village || '',
+              commune: s.commune || info.commune || '',
+              district: s.district || info.district || '',
+              province: s.province || info.province || '',
               absences: Number(s.absent) || 0,
+              absentHours: Number(s.absentHours) || resolveHours(s),
+              totalHours: resolveHours(s),
               cycle: s.cycle || 1,
               dateReached: s.records?.[0]?.date || new Date().toISOString().split('T')[0]
             };
@@ -216,7 +309,9 @@ export default function AdminInvitationLetters({ session, teacherRestricted = fa
             const parsed = JSON.parse(printStudentStr);
             const sid = String(parsed.id || parsed.studentId || '').toLowerCase();
             const sname = String(parsed.name || '').trim().toLowerCase();
-            const info = studentMap.get(sid) || studentMap.get(sname) || {};
+            const snorm = normName(parsed.name);
+            const info = studentMap.get(sid) || studentMap.get(sname) || studentMap.get(snorm) || {};
+            const trackInfo = trackingMap.get(sid) || trackingMap.get(sname) || trackingMap.get(snorm) || {};
             
             let age = parsed.age || info.age || '';
             if (!age && info.dob) {
@@ -235,9 +330,19 @@ export default function AdminInvitationLetters({ session, teacherRestricted = fa
                 gender: (parsed.gender === 'F' || info.gender === 'F' || parsed.gender === 'ស្រី' || info.gender === 'ស្រី') ? 'ស្រី' : 'ប្រុស',
                 age: age || '',
                 class: targetNavClass,
-                parentName: parsed.parentName || info.parentName || '',
-                parentPhone: parsed.parentPhone || info.parentPhone || '',
-                absences: Number(parsed.absent) || 0,
+                fatherName: parsed.fatherName || info.fatherName || '',
+                fatherPhone: parsed.fatherPhone || info.fatherPhone || '',
+                motherName: parsed.motherName || info.motherName || '',
+                motherPhone: parsed.motherPhone || info.motherPhone || '',
+                parentName: parsed.fatherName || info.fatherName || parsed.motherName || info.motherName || parsed.parentName || info.parentName || '',
+                parentPhone: parsed.fatherPhone || info.fatherPhone || parsed.motherPhone || info.motherPhone || parsed.parentPhone || info.parentPhone || '',
+                village: parsed.village || info.village || '',
+                commune: parsed.commune || info.commune || '',
+                district: parsed.district || info.district || '',
+                province: parsed.province || info.province || '',
+                absences: Number(parsed.absent ?? parsed.absences) || Number(trackInfo.absent) || 0,
+                absentHours: Number(parsed.absentHours) || resolveHours(parsed, trackInfo),
+                totalHours: resolveHours(parsed, trackInfo),
                 cycle: parsed.cycle || 1,
                 dateReached: new Date().toISOString().split('T')[0]
               };
@@ -432,10 +537,11 @@ export default function AdminInvitationLetters({ session, teacherRestricted = fa
         class: student.class,
         cycle: Number(student.cycle) || 1,
         resolvedDate: todayStr,
-        parentName: student.parentName || '',
+        parentName: student.fatherName || student.motherName || student.parentName || '',
         handledBy: actorLabel,
         note: 'អាណាព្យាបាលបានមកសាលា និងដោះស្រាយរួចរាល់',
         absentAtResolution: student.absences || student.absent || 0,
+        hoursAtResolution: student.totalHours || student.absentHours || 0,
         totalAbsentAtResolution: student.totalAbsent || student.absences || student.absent || 0,
         clearedAttendanceRecords: studentRecords,
         createdAt: new Date().toISOString()
@@ -518,10 +624,11 @@ export default function AdminInvitationLetters({ session, teacherRestricted = fa
           class: student.class,
           cycle: Number(student.cycle) || 1,
           resolvedDate: todayStr,
-          parentName: student.parentName || '',
+          parentName: student.fatherName || student.motherName || student.parentName || '',
           handledBy: actorLabel,
           note: 'អាណាព្យាបាលបានមកសាលា និងដោះស្រាយរួចរាល់',
           absentAtResolution: student.absences || student.absent || 0,
+          hoursAtResolution: student.totalHours || student.absentHours || 0,
           totalAbsentAtResolution: student.totalAbsent || student.absences || student.absent || 0,
           clearedAttendanceRecords: studentRecords,
           createdAt: new Date().toISOString()
@@ -1082,6 +1189,9 @@ export default function AdminInvitationLetters({ session, teacherRestricted = fa
                       <span className="font-bold text-rose-600 text-[13.5px]">
                         {student.absences} ថ្ងៃ
                       </span>
+                      <span className="ml-1 text-[11.5px] font-semibold text-slate-500">
+                        ({getInvitationAbsenceStats(student).hours} ម៉ោង)
+                      </span>
                     </td>
                     <td className="py-3.5 px-4 text-center">
                       <span className="text-[12px] font-bold text-slate-600 bg-slate-100 px-2 py-0.5 rounded-md">
@@ -1141,6 +1251,9 @@ export default function AdminInvitationLetters({ session, teacherRestricted = fa
                     <td className="py-3.5 px-4 text-center">
                       <span className="font-bold text-rose-600 text-[13.5px]">
                         {student.absences || student.absent || 0} ថ្ងៃ
+                      </span>
+                      <span className="ml-1 text-[11.5px] font-semibold text-slate-500">
+                        ({getInvitationAbsenceStats(student).hours} ម៉ោង)
                       </span>
                     </td>
                     <td className="py-3.5 px-4 text-center">
@@ -1263,6 +1376,9 @@ export default function AdminInvitationLetters({ session, teacherRestricted = fa
                   <div>
                     <span className="text-slate-400">អវត្តមាន: </span>
                     <span className="font-black text-rose-600 text-[13px]">{student.absences} ថ្ងៃ</span>
+                    <span className="ml-1 text-[11px] font-semibold text-slate-500">
+                      ({getInvitationAbsenceStats(student).hours} ម៉ោង)
+                    </span>
                   </div>
                   <div className="text-slate-400 text-[10.5px]">
                     កាលបរិច្ឆេទ: <span className="text-slate-600 font-medium">{student.dateReached}</span>
@@ -1336,6 +1452,9 @@ export default function AdminInvitationLetters({ session, teacherRestricted = fa
                   <div>
                     <span className="text-slate-400">អវត្តមាន: </span>
                     <span className="font-bold text-rose-600">{student.absences || student.absent || 0} ថ្ងៃ</span>
+                    <span className="ml-1 text-[10.5px] font-semibold text-slate-500">
+                      ({getInvitationAbsenceStats(student).hours} ម៉ោង)
+                    </span>
                     <span className="ml-1.5 px-1.5 py-0.5 bg-slate-200/80 rounded text-[9.5px] font-bold text-slate-600">លើកទី {cycleNum}</span>
                   </div>
                   <div className="text-slate-400 text-[10.5px]">

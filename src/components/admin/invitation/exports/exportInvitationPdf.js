@@ -8,6 +8,7 @@
 import { getCachedSchoolName } from '../../../../utils/api';
 import { getKhmerLunarDateString } from '../../../../utils/khmerDate';
 import { TACTEING_FONT_CSS } from './tacteingFont';
+import { getInvitationAbsenceStats } from './absenceStats';
 
 const esc = (v) =>
   String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -176,7 +177,7 @@ const BASE_CSS = `
     border: none;
     table-layout: fixed;
     font-size: 12pt;
-    line-height: 1.65;
+    line-height: 1.54;
   }
   .body-table td {
     border: none;
@@ -207,12 +208,18 @@ const BASE_CSS = `
   vertical-align: baseline; /* ប្តូរពី bottom */
   border-bottom: 1px dotted #000;
 }
-.w-parent  { min-width: 25mm; }
-.w-student { min-width: 28mm; }
-.w-gender  { min-width: 14mm; }
-.w-age     { min-width: 12mm; }
-.w-class   { min-width: 14mm; }
-.w-ref     { min-width: 20mm; }
+.w-parent   { min-width: 25mm; }
+.w-student  { min-width: 28mm; }
+.w-gender   { min-width: 5mm; }
+.w-age      { min-width: 5mm; }
+.w-absent   { min-width: 8mm; }
+.w-hours    { min-width: 8mm; }
+.w-class    { min-width: 5mm; }
+.w-ref      { min-width: 20mm; }
+.w-village  { min-width: 24mm; }
+.w-commune  { min-width: 20mm; }
+.w-district { min-width: 15mm; }
+.w-province { min-width: 14mm; }
   .note-text {
     font-style: normal;
     font-size: 11pt;
@@ -226,12 +233,12 @@ const BASE_CSS = `
     text-align: justify;
     text-indent: 28mm;
     font-size: 12pt;
-    line-height: 1.8;
+    line-height: 1.6;
 }
 
   /* ─── ហត្ថលេខា ─── */
   .signature-box {
-    margin-top: 2mm;
+    margin-top: 1.5mm;
     padding-right: 20mm;
     text-align: right;
   }
@@ -239,7 +246,7 @@ const BASE_CSS = `
     font-size: 12.5pt;
   }
   .sig-space {
-    height: 13mm;
+    height: 11mm;
   }
   @media print {
     body { padding: 0 !important; }
@@ -254,7 +261,7 @@ function buildSingleLetterHtml(student = {}, config = {}) {
     ? 'វិ.' + schoolName.replace(/^វិទ្យាល័យ\s*/, '')
     : schoolName.startsWith('អនុវិទ្យាល័យ')
       ? 'អ.' + schoolName.replace(/^អនុវិទ្យាល័យ\s*/, '')
-      : schoolName;
+      : schoolName
 
   const today = new Date();
   const currentDay = toKhmerNum(today.getDate().toString().padStart(2, '0'));
@@ -265,11 +272,22 @@ function buildSingleLetterHtml(student = {}, config = {}) {
   const field = (cls, value) =>
     `<span class="val-line ${cls}">${value ? value : '&nbsp;'}</span>`;
 
-  const parentNameHtml = `លោក/លោកស្រី ${field('w-parent', student.parentName && esc(student.parentName))}`;
+  const guardianName = (student.fatherName && String(student.fatherName).trim())
+    || (student.motherName && String(student.motherName).trim())
+    || (student.parentName && String(student.parentName).trim())
+    || '';
+  const parentNameHtml = `លោក/លោកស្រី ${field('w-parent', guardianName && esc(guardianName))}`;
   const studentNameHtml = field('w-student', student.name && esc(student.name));
   const genderHtml = field('w-gender', student.gender && esc(student.gender));
   const ageHtml = field('w-age', student.age && toKhmerNum(student.age));
+  const { days: rawAbsentDays, hours: rawAbsentHours } = getInvitationAbsenceStats(student);
+  const absentDaysHtml = field('w-absent', rawAbsentDays > 0 ? toKhmerNum(rawAbsentDays) : '');
+  const absentHoursHtml = field('w-hours', rawAbsentHours > 0 ? toKhmerNum(rawAbsentHours) : '');
   const classHtml = field('w-class', student.class && toKhmerNum(student.class));
+  const villageHtml = field('w-village', student.village && esc(student.village));
+  const communeHtml = field('w-commune', student.commune && esc(student.commune));
+  const districtHtml = field('w-district', student.district && esc(student.district));
+  const provinceHtml = field('w-province', student.province && esc(student.province));
   const refHtml = field('w-ref', config.reference && toKhmerNum(config.reference));
   const meetingDateHtml = formatMeetingDate(config.meetingDate, config.meetingTime);
 
@@ -310,7 +328,7 @@ function buildSingleLetterHtml(student = {}, config = {}) {
               <br />
               ភេទ ${genderHtml} អាយុ ${ageHtml} ឆ្នាំ រៀនថ្នាក់ទី ${classHtml} នៃ${esc(schoolName)}។
               <br/>
-              ទីលំនៅបច្ចុប្បន្នភូមិ..........................ឃុំ.....................ស្រុក..............ខេត្ត.........
+              ទីលំនៅបច្ចុប្បន្នភូមិ${villageHtml}ឃុំ${communeHtml}ស្រុក${districtHtml}ខេត្ត${provinceHtml}
               <br />
               <span class="note-text">(បញ្ជាក់៖ប្រសិនបើកូនលោក/លោកស្រីឈប់រៀនហើយ ពុំចាំបាច់អញ្ជើញមកទេ)</span>
             </td>
@@ -319,7 +337,7 @@ function buildSingleLetterHtml(student = {}, config = {}) {
             <td class="col-label">- ដើម្បីចូលរួម</td>
             <td class="col-colon">៖</td>
             <td>
-              ទទួលនូវព័ត៌មានមួយចំនួនដែលពាក់ព័ន្ធនឹងអវត្តមានកូនរបស់លោក/លោកស្រី។
+              ទទួលនូវព័ត៌មានមួយចំនួនដែលពាក់ព័ន្ធនឹងអវត្តមានកូនរបស់លោក/លោកស្រី ដែលបានអវត្តមានសរុបចំនួន ${absentDaysHtml} ថ្ងៃ ស្មើនឹង ${absentHoursHtml} ម៉ោង។
             </td>
           </tr>
           <tr>

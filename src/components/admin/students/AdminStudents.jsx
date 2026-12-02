@@ -3,13 +3,13 @@ import {
   Search, Plus, User, Edit, Trash2, GraduationCap, ChevronLeft, ChevronRight,
   ChevronsLeft, ChevronsRight, CheckCircle2, FileSpreadsheet, Upload, Download, X, Save,
   AlertTriangle, Phone, Calendar, Users, Eye, CheckCircle, ArrowRight, Sparkles, Lock, Check,
-  RefreshCw, ChevronDown, FileText, FileCode, FileImage, Loader2
+  RefreshCw, ChevronDown, FileText, FileCode, FileImage, Loader2, MapPin
 } from 'lucide-react'
 import SearchableDropdown from '../../common/SearchableDropdown'
 import { api, getCachedSchoolName } from '../../../utils/api'
 import { exportStudentsPdf } from './exports/exportStudentsPdf'
 import { exportStudentsWord } from './exports/exportStudentsWord'
-import { exportStudentsExcel } from './exports/exportStudentsExcel'
+import { exportStudentsExcel, exportStudentsUpdateTemplateExcel } from './exports/exportStudentsExcel'
 
 // Function to generate the next unique student ID based on existing students
 function getNextStudentId(studentList) {
@@ -57,13 +57,234 @@ function getPaginationRange(current, total) {
   return [1, '...', current - 1, current, current + 1, '...', total]
 }
 
+// Clean cell value helper (ignores placeholder dashes and Excel CSV formula wrappers)
+function cleanCellValue(val) {
+  let s = String(val ?? '').trim()
+  const formulaMatch = s.match(/^="(.*)"$/)
+  if (formulaMatch) s = formulaMatch[1].trim()
+  if (s === '-' || s === '—') return ''
+  return s
+}
+
+// Parse 2D array of rows (from XLSX sheet_to_json or CSV) into normalized student records
+// Supports both 2-row merged Father/Mother headers and single-row headers
+function parseStudentRows(rowsArray = [], defaultClassName = '12A') {
+  if (!Array.isArray(rowsArray) || rowsArray.length < 2) return []
+
+  // Find the true multi-column table header row (ignoring single-cell merged title banners like "បញ្ជីឈ្មោះសិស្ស...")
+  let headerLineIdx = 0
+  let bestScore = -1
+  const scanLimit = Math.min(rowsArray.length, 25)
+  for (let r = 0; r < scanLimit; r++) {
+    const row = rowsArray[r] || []
+    const nonEmpty = row.map(c => String(c ?? '').trim().toLowerCase()).filter(Boolean)
+    if (nonEmpty.length < 2) continue
+    let score = 0
+    for (const cell of nonEmpty) {
+      if (
+        cell.includes('អត្តលេខ') || cell.includes('លេខកូដ') || cell === 'id' || cell.includes('studentid') || cell.includes('student_id') ||
+        cell.includes('គោត្តនាម') || cell === 'ឈ្មោះ' || cell === 'name' ||
+        cell.includes('ភេទ') || cell.includes('gender') || cell === 'sex' ||
+        cell.includes('ថ្នាក់') || cell.includes('class') || cell.includes('grade') ||
+        cell.includes('កំណើត') || cell.includes('dob') ||
+        cell.includes('ទូរស័ព្ទ') || cell.includes('phone') ||
+        cell.includes('ឪពុក') || cell.includes('father') ||
+        cell.includes('ម្តាយ') || cell.includes('mother') ||
+        cell.includes('ស្ថានភាព') || cell.includes('status')
+      ) {
+        score++
+      }
+    }
+    if (score > bestScore) {
+      bestScore = score
+      headerLineIdx = r
+    }
+  }
+  if (bestScore < 2) {
+    const fallbackIdx = rowsArray.findIndex(row => {
+      const nonEmpty = (row || []).filter(c => String(c ?? '').trim() !== '')
+      if (nonEmpty.length < 2) return false
+      const joined = nonEmpty.map(c => String(c ?? '').toLowerCase()).join(' ')
+      return joined.includes('ឈ្មោះ') || joined.includes('name') || joined.includes('គោត្តនាម') || joined.includes('អត្តលេខ') || joined.includes('ឪពុក')
+    })
+    headerLineIdx = fallbackIdx === -1 ? 0 : fallbackIdx
+  }
+
+  const row0 = (rowsArray[headerLineIdx] || []).map(c => cleanCellValue(c))
+  const nextRow = (rowsArray[headerLineIdx + 1] || []).map(c => cleanCellValue(c))
+  const nextJoined = nextRow.join(' ').toLowerCase()
+  const hasSubHeader = nextRow.length > 0 && (
+    nextJoined.includes('មុខរបរ') ||
+    (nextJoined.includes('ភូមិ') && nextJoined.includes('ឃុំ')) ||
+    (nextJoined.includes('គោត្តនាម') && !/\b[sS]-?\d+\b/.test(nextJoined) && !nextJoined.includes('active'))
+  )
+
+  const colCount = Math.max(row0.length, hasSubHeader ? nextRow.length : 0)
+  const combinedHeaders = []
+  if (hasSubHeader) {
+    let activeGroup = ''
+    for (let c = 0; c < colCount; c++) {
+      const top = (row0[c] || '').trim()
+      const sub = (nextRow[c] || '').trim()
+      if (top) {
+        activeGroup = top
+      }
+      // Forward-fill merged group labels ("ឪពុក", "ម្តាយ", "ទីកន្លែងកំណើត", "ទីលំនៅបច្ចុប្បន្ន") across sub-columns
+      const activeLower = activeGroup.toLowerCase()
+      const isGroup = activeGroup.includes('ឪពុក') || activeGroup.includes('ម្តាយ') ||
+        activeGroup.includes('ទីកន្លែងកំណើត') || activeGroup.includes('ទីលំនៅ') ||
+        activeLower.includes('father') || activeLower.includes('mother') ||
+        activeLower.includes('pob') || activeLower.includes('address')
+      const groupPrefix = (!top && sub && isGroup) ? activeGroup : ''
+      const label = [top || groupPrefix, sub].filter(Boolean).join(' ').trim()
+      combinedHeaders.push(label.toLowerCase())
+    }
+  } else {
+    for (let c = 0; c < colCount; c++) {
+      combinedHeaders.push((row0[c] || '').trim().toLowerCase())
+    }
+  }
+
+  let idIdx = combinedHeaders.findIndex(h => h.includes('អត្តលេខ') || h.includes('លេខកូដ') || h === 'id' || h.includes('studentid') || h.includes('student_id'))
+  let nameIdx = combinedHeaders.findIndex(h =>
+    (h.includes('ឈ្មោះ') && !h.includes('ឪពុក') && !h.includes('ម្តាយ') && !h.includes('អាណាព្យាបាល')) ||
+    (h.includes('name') && !h.includes('father') && !h.includes('mother') && !h.includes('parent') && !h.includes('class')) ||
+    (h.includes('គោត្តនាម') && !h.includes('ឪពុក') && !h.includes('ម្តាយ'))
+  )
+  let genderIdx = combinedHeaders.findIndex(h => h.includes('ភេទ') || h.includes('gender') || h.includes('sex'))
+  let classIdx = combinedHeaders.findIndex(h => (h.includes('ថ្នាក់') && !h.includes('បន្ទុក')) || h.includes('class') || h.includes('grade'))
+  let dobIdx = combinedHeaders.findIndex(h =>
+    (h.includes('កំណើត') && !h.includes('ទីកន្លែង') && !h.includes('ភូមិ') && !h.includes('ឃុំ') && !h.includes('ស្រុក') && !h.includes('ខេត្ត')) ||
+    h.includes('dob') ||
+    (h.includes('birth') && !h.includes('place'))
+  )
+
+  const fatherGroupIdx = combinedHeaders.findIndex(h => h.includes('ឪពុក') || h.includes('father'))
+  const motherGroupIdx = combinedHeaders.findIndex(h => h.includes('ម្តាយ') || h.includes('mother'))
+
+  let fatherNameIdx = combinedHeaders.findIndex(h => (h.includes('ឪពុក') || h.includes('father')) && (h.includes('គោត្តនាម') || h.includes('ឈ្មោះ') || h.includes('នាម') || h.includes('name') || (!h.includes('មុខរបរ') && !h.includes('ទូរស័ព្ទ') && !h.includes('phone') && !h.includes('job'))))
+  let fatherJobIdx = combinedHeaders.findIndex(h => (h.includes('ឪពុក') || h.includes('father')) && (h.includes('មុខរបរ') || h.includes('job') || h.includes('occupation')))
+  let motherNameIdx = combinedHeaders.findIndex(h => (h.includes('ម្តាយ') || h.includes('mother')) && (h.includes('គោត្តនាម') || h.includes('ឈ្មោះ') || h.includes('នាម') || h.includes('name') || (!h.includes('មុខរបរ') && !h.includes('ទូរស័ព្ទ') && !h.includes('phone') && !h.includes('job'))))
+  let motherJobIdx = combinedHeaders.findIndex(h => (h.includes('ម្តាយ') || h.includes('mother')) && (h.includes('មុខរបរ') || h.includes('job') || h.includes('occupation')))
+
+  // Phone columns: explicit matches first, then positional between/after ឪពុក & ម្តាយ
+  let phoneIdx = combinedHeaders.findIndex(h => (h.includes('ទូរស័ព្ទសិស្ស') || (h.includes('student') && h.includes('phone'))))
+  let fatherPhoneIdx = combinedHeaders.findIndex(h => (h.includes('ឪពុក') || h.includes('father')) && (h.includes('ទូរស័ព្ទ') || h.includes('phone')))
+  let motherPhoneIdx = combinedHeaders.findIndex(h => (h.includes('ម្តាយ') || h.includes('mother')) && (h.includes('ទូរស័ព្ទ') || h.includes('phone')))
+
+  const allPhoneIndices = combinedHeaders
+    .map((h, idx) => ((h.includes('ទូរស័ព្ទ') || h.includes('phone')) && !h.includes('អាណាព្យាបាល') ? idx : -1))
+    .filter(idx => idx >= 0)
+
+  if (phoneIdx === -1) {
+    phoneIdx = allPhoneIndices.find(idx => fatherGroupIdx === -1 || idx < fatherGroupIdx) ?? -1
+  }
+  if (fatherPhoneIdx === -1 && fatherGroupIdx >= 0) {
+    fatherPhoneIdx = allPhoneIndices.find(idx => idx > fatherGroupIdx && (motherGroupIdx === -1 || idx < motherGroupIdx)) ?? -1
+  }
+  if (motherPhoneIdx === -1 && motherGroupIdx >= 0) {
+    motherPhoneIdx = allPhoneIndices.find(idx => idx > motherGroupIdx) ?? -1
+  }
+
+  const isPobCol = (h) => h.includes('ទីកន្លែងកំណើត') || h.includes('កំណើត') || h.includes('pob') || h.includes('birth')
+  let pobVillageIdx = combinedHeaders.findIndex(h => isPobCol(h) && (h.includes('ភូមិ') || h.includes('village')))
+  let pobCommuneIdx = combinedHeaders.findIndex(h => isPobCol(h) && (h.includes('ឃុំ') || h.includes('សង្កាត់') || h.includes('commune')))
+  let pobDistrictIdx = combinedHeaders.findIndex(h => isPobCol(h) && (h.includes('ស្រុក') || h.includes('ខណ្ឌ') || h.includes('district')))
+  let pobProvinceIdx = combinedHeaders.findIndex(h => isPobCol(h) && (h.includes('ខេត្ត') || h.includes('រាជធានី') || h.includes('province')))
+
+  let villageIdx = combinedHeaders.findIndex(h => !isPobCol(h) && (h.includes('ភូមិ') || h.includes('village')))
+  let communeIdx = combinedHeaders.findIndex(h => !isPobCol(h) && (h.includes('ឃុំ') || h.includes('សង្កាត់') || h.includes('commune')))
+  let districtIdx = combinedHeaders.findIndex(h => !isPobCol(h) && (h.includes('ស្រុក') || h.includes('ខណ្ឌ') || h.includes('district')))
+  let provinceIdx = combinedHeaders.findIndex(h => !isPobCol(h) && (h.includes('ខេត្ត') || h.includes('រាជធានី') || h.includes('province')))
+  let statusIdx = combinedHeaders.findIndex(h => h.includes('ស្ថានភាព') || h.includes('status'))
+
+  // Fallback defaults for legacy sheets if headers didn't match keywords
+  if (nameIdx === -1 && row0.length >= 2) nameIdx = 1
+  if (genderIdx === -1 && row0.length >= 3) genderIdx = 2
+  if (classIdx === -1 && row0.length >= 4) classIdx = 3
+  if (dobIdx === -1 && row0.length >= 5) dobIdx = 4
+  if (phoneIdx === -1 && row0.length >= 6 && fatherGroupIdx === -1) phoneIdx = 5
+
+  const dataStartIdx = headerLineIdx + (hasSubHeader ? 2 : 1)
+  const parsed = []
+  for (let i = dataStartIdx; i < rowsArray.length; i++) {
+    const cols = (rowsArray[i] || []).map(cleanCellValue)
+    if (cols.length === 0 || cols.every(c => !c)) continue
+
+    const rawId = (idIdx >= 0 && cols[idIdx]) ? cols[idIdx] : ''
+    const name = (nameIdx >= 0 && cols[nameIdx]) ? cols[nameIdx] : ''
+    // Skip empty names or summary/footer lines common in Cambodian school sheets
+    if (!name || name.includes('សរុប') || name.includes('បានឃើញ') || name.includes('នាយក') || name.includes('ប្រធាន') || name.includes('អ្នករៀបចំបញ្ជី')) continue
+
+    const rawGender = (genderIdx >= 0 && cols[genderIdx]) ? cols[genderIdx].trim() : ''
+    const isFemale = rawGender === 'ស្រី' || rawGender === 'ស' || rawGender.toLowerCase() === 'f' || rawGender.toLowerCase() === 'female'
+    const gender = rawGender ? (isFemale ? 'F' : 'M') : ''
+
+    const className = (classIdx >= 0 && cols[classIdx]) ? cols[classIdx].trim() : (defaultClassName || '')
+    const dob = (dobIdx >= 0 && cols[dobIdx]) ? cols[dobIdx] : ''
+    const pobVillage = (pobVillageIdx >= 0 && cols[pobVillageIdx]) ? cols[pobVillageIdx] : ''
+    const pobCommune = (pobCommuneIdx >= 0 && cols[pobCommuneIdx]) ? cols[pobCommuneIdx] : ''
+    const pobDistrict = (pobDistrictIdx >= 0 && cols[pobDistrictIdx]) ? cols[pobDistrictIdx] : ''
+    const pobProvince = (pobProvinceIdx >= 0 && cols[pobProvinceIdx]) ? cols[pobProvinceIdx] : ''
+    const phone = (phoneIdx >= 0 && cols[phoneIdx]) ? cols[phoneIdx] : ''
+    const fatherName = (fatherNameIdx >= 0 && cols[fatherNameIdx]) ? cols[fatherNameIdx] : ''
+    const fatherJob = (fatherJobIdx >= 0 && cols[fatherJobIdx]) ? cols[fatherJobIdx] : ''
+    const fatherPhone = (fatherPhoneIdx >= 0 && cols[fatherPhoneIdx]) ? cols[fatherPhoneIdx] : ''
+    const motherName = (motherNameIdx >= 0 && cols[motherNameIdx]) ? cols[motherNameIdx] : ''
+    const motherJob = (motherJobIdx >= 0 && cols[motherJobIdx]) ? cols[motherJobIdx] : ''
+    const motherPhone = (motherPhoneIdx >= 0 && cols[motherPhoneIdx]) ? cols[motherPhoneIdx] : ''
+    const village = (villageIdx >= 0 && cols[villageIdx]) ? cols[villageIdx] : ''
+    const commune = (communeIdx >= 0 && cols[communeIdx]) ? cols[communeIdx] : ''
+    const district = (districtIdx >= 0 && cols[districtIdx]) ? cols[districtIdx] : ''
+    const province = (provinceIdx >= 0 && cols[provinceIdx]) ? cols[provinceIdx] : ''
+
+    const rawStatus = (statusIdx >= 0 && cols[statusIdx]) ? cols[statusIdx].toLowerCase() : ''
+    const status = !rawStatus
+      ? ''
+      : (rawStatus.includes('ផ្អាក') || rawStatus === 'suspended')
+        ? 'suspended'
+        : (rawStatus.includes('ប្តូរ') || rawStatus === 'transferred')
+          ? 'transferred'
+          : (rawStatus.includes('ឈប់') || rawStatus === 'dropped' || rawStatus === 'dropout')
+            ? 'dropped'
+            : 'active'
+
+    parsed.push({
+      rawId,
+      name,
+      gender,
+      class: className,
+      className,
+      dob,
+      pobVillage,
+      pobCommune,
+      pobDistrict,
+      pobProvince,
+      phone,
+      fatherName,
+      fatherJob,
+      fatherPhone,
+      motherName,
+      motherJob,
+      motherPhone,
+      village,
+      commune,
+      district,
+      province,
+      status
+    })
+  }
+
+  return parsed
+}
+
 // Robust CSV parser supporting Khmer text, quotes, commas, tabs, semicolons, and UTF-8
 function parseCSV(text, defaultClassName = '12A') {
   const cleaned = text.replace(/^\uFEFF/, '').trim()
   if (!cleaned) return []
 
   const lines = cleaned.split(/\r\n|\n|\r/).filter(line => line.trim().length > 0)
-  if (lines.length < 2) return [] // Need at least header + 1 data row
+  if (lines.length < 2) return []
 
   const parseLine = (line) => {
     let delimiter = ','
@@ -94,70 +315,7 @@ function parseCSV(text, defaultClassName = '12A') {
     return result.map(col => col.replace(/^["']|["']$/g, '').trim())
   }
 
-  // Look for the actual header line (often row 1 to row 5 in school sheets with titles)
-  let headerLineIdx = lines.findIndex(line => {
-    const l = line.toLowerCase()
-    return l.includes('ឈ្មោះ') || l.includes('name') || l.includes('គោត្តនាម')
-  })
-  if (headerLineIdx === -1) headerLineIdx = 0
-
-  const rawHeaders = parseLine(lines[headerLineIdx])
-  const headers = rawHeaders.map(h => h.toLowerCase())
-
-  let nameIdx = headers.findIndex(h => (h.includes('ឈ្មោះ') && !h.includes('ឪពុក') && !h.includes('ម្តាយ') && !h.includes('អាណាព្យាបាល')) || h.includes('name') || h.includes('គោត្តនាម'))
-  let genderIdx = headers.findIndex(h => h.includes('ភេទ') || h.includes('gender') || h.includes('sex'))
-  let classIdx = headers.findIndex(h => (h.includes('ថ្នាក់') && !h.includes('បន្ទុក')) || h.includes('class') || h.includes('grade'))
-  let dobIdx = headers.findIndex(h => h.includes('កំណើត') || h.includes('dob') || h.includes('birth'))
-  let phoneIdx = headers.findIndex(h => (h.includes('ទូរស័ព្ទ') && !h.includes('អាណាព្យាបាល')) || h.includes('phone'))
-  let parentNameIdx = headers.findIndex(h => h.includes('អាណាព្យាបាល') && !h.includes('ទូរស័ព្ទ'))
-  let parentPhoneIdx = headers.findIndex(h => h.includes('អាណាព្យាបាល') && h.includes('ទូរស័ព្ទ'))
-  let statusIdx = headers.findIndex(h => h.includes('ស្ថានភាព') || h.includes('status'))
-
-  // Fallback defaults for column positions if headers didn't match keywords
-  if (nameIdx === -1 && rawHeaders.length >= 2) nameIdx = 1
-  if (genderIdx === -1 && rawHeaders.length >= 3) genderIdx = 2
-  if (classIdx === -1 && rawHeaders.length >= 4) classIdx = 3
-  if (dobIdx === -1 && rawHeaders.length >= 5) dobIdx = 4
-  if (phoneIdx === -1 && rawHeaders.length >= 6) phoneIdx = 5
-  if (parentNameIdx === -1 && rawHeaders.length >= 7) parentNameIdx = 6
-  if (parentPhoneIdx === -1 && rawHeaders.length >= 8) parentPhoneIdx = 7
-
-  const parsed = []
-  for (let i = headerLineIdx + 1; i < lines.length; i++) {
-    const cols = parseLine(lines[i])
-    if (cols.length === 0 || cols.every(c => !c)) continue
-
-    const name = (nameIdx >= 0 && cols[nameIdx]) ? cols[nameIdx] : ''
-    // Skip empty names or summary/footer lines common in Cambodian school sheets
-    if (!name || name.includes('សរុប') || name.includes('បានឃើញ') || name.includes('នាយក') || name.includes('ប្រធាន')) continue
-
-    const rawGender = (genderIdx >= 0 && cols[genderIdx]) ? cols[genderIdx].trim() : 'M'
-    const isFemale = rawGender === 'ស្រី' || rawGender === 'ស' || rawGender.toLowerCase() === 'f' || rawGender.toLowerCase() === 'female'
-    const gender = isFemale ? 'F' : 'M'
-
-    const className = (classIdx >= 0 && cols[classIdx] && cols[classIdx].trim()) ? cols[classIdx].trim() : (defaultClassName || '12A')
-    const dob = (dobIdx >= 0 && cols[dobIdx]) ? cols[dobIdx] : ''
-    const phone = (phoneIdx >= 0 && cols[phoneIdx]) ? cols[phoneIdx] : ''
-    const parentName = (parentNameIdx >= 0 && cols[parentNameIdx]) ? cols[parentNameIdx] : ''
-    const parentPhone = (parentPhoneIdx >= 0 && cols[parentPhoneIdx]) ? cols[parentPhoneIdx] : ''
-    const rawStatus = (statusIdx >= 0 && cols[statusIdx]) ? cols[statusIdx].toLowerCase() : 'active'
-    const status = (rawStatus.includes('ផ្អាក') || rawStatus === 'suspended') ? 'suspended'
-      : (rawStatus.includes('ប្តូរ') || rawStatus === 'transferred') ? 'transferred' : 'active'
-
-    parsed.push({
-      name,
-      gender,
-      class: className,
-      className,
-      dob,
-      phone,
-      parentName,
-      parentPhone,
-      status
-    })
-  }
-
-  return parsed
+  return parseStudentRows(lines.map(parseLine), defaultClassName)
 }
 
 export default function AdminStudents({ onNavigate }) {
@@ -328,13 +486,26 @@ export default function AdminStudents({ onNavigate }) {
   // Form State
   const [formData, setFormData] = useState({
     id: '',
+    docId: '',
     name: '',
     gender: 'M',
     class: '12A',
     dob: '',
+    pobVillage: '',
+    pobCommune: '',
+    pobDistrict: '',
+    pobProvince: '',
     phone: '',
-    parentName: '',
-    parentPhone: '',
+    fatherName: '',
+    fatherJob: '',
+    fatherPhone: '',
+    motherName: '',
+    motherJob: '',
+    motherPhone: '',
+    village: '',
+    commune: '',
+    district: '',
+    province: '',
     status: 'active'
   })
 
@@ -398,8 +569,20 @@ export default function AdminStudents({ onNavigate }) {
       s.name.toLowerCase().includes(q) ||
       s.id.toLowerCase().includes(q) ||
       (s.phone && s.phone.includes(q)) ||
-      (s.parentPhone && s.parentPhone.includes(q)) ||
-      (s.parentName && s.parentName.toLowerCase().includes(q))
+      (s.fatherName && s.fatherName.toLowerCase().includes(q)) ||
+      (s.fatherJob && s.fatherJob.toLowerCase().includes(q)) ||
+      (s.fatherPhone && s.fatherPhone.includes(q)) ||
+      (s.motherName && s.motherName.toLowerCase().includes(q)) ||
+      (s.motherJob && s.motherJob.toLowerCase().includes(q)) ||
+      (s.motherPhone && s.motherPhone.includes(q)) ||
+      (s.pobVillage && s.pobVillage.toLowerCase().includes(q)) ||
+      (s.pobCommune && s.pobCommune.toLowerCase().includes(q)) ||
+      (s.pobDistrict && s.pobDistrict.toLowerCase().includes(q)) ||
+      (s.pobProvince && s.pobProvince.toLowerCase().includes(q)) ||
+      (s.village && s.village.toLowerCase().includes(q)) ||
+      (s.commune && s.commune.toLowerCase().includes(q)) ||
+      (s.district && s.district.toLowerCase().includes(q)) ||
+      (s.province && s.province.toLowerCase().includes(q))
     )
   }
 
@@ -462,13 +645,26 @@ export default function AdminStudents({ onNavigate }) {
     const available = classOptions.filter(c => c.id !== 'ALL')
     setFormData({
       id: autoId,
+      docId: '',
       name: '',
       gender: 'M',
       class: available.length > 0 ? available[0].id : '',
       dob: '2006-01-01',
+      pobVillage: '',
+      pobCommune: '',
+      pobDistrict: '',
+      pobProvince: '',
       phone: '',
-      parentName: '',
-      parentPhone: '',
+      fatherName: '',
+      fatherJob: '',
+      fatherPhone: '',
+      motherName: '',
+      motherJob: '',
+      motherPhone: '',
+      village: '',
+      commune: '',
+      district: '',
+      province: '',
       status: 'active'
     })
     setAddEditModal({ open: true, mode: 'add', studentId: null })
@@ -479,13 +675,26 @@ export default function AdminStudents({ onNavigate }) {
     const available = classOptions.filter(c => c.id !== 'ALL')
     setFormData({
       id: student.id,
+      docId: student.docId || '',
       name: student.name,
       gender: student.gender || 'M',
       class: student.class || (available.length > 0 ? available[0].id : ''),
       dob: student.dob || '',
+      pobVillage: student.pobVillage || '',
+      pobCommune: student.pobCommune || '',
+      pobDistrict: student.pobDistrict || '',
+      pobProvince: student.pobProvince || '',
       phone: student.phone || '',
-      parentName: student.parentName || '',
-      parentPhone: student.parentPhone || '',
+      fatherName: student.fatherName || '',
+      fatherJob: student.fatherJob || '',
+      fatherPhone: student.fatherPhone || '',
+      motherName: student.motherName || '',
+      motherJob: student.motherJob || '',
+      motherPhone: student.motherPhone || '',
+      village: student.village || '',
+      commune: student.commune || '',
+      district: student.district || '',
+      province: student.province || '',
       status: student.status || 'active'
     })
     setAddEditModal({ open: true, mode: 'edit', studentId: student.id })
@@ -501,7 +710,7 @@ export default function AdminStudents({ onNavigate }) {
       return
     }
 
-    const payload = {
+    let payload = {
       ...formData,
       studentId: formData.id,
       className: formData.class
@@ -511,6 +720,33 @@ export default function AdminStudents({ onNavigate }) {
       setStudents([payload, ...students])
       showToast(`បានបន្ថែមសិស្ស "${formData.name}" (ID: ${formData.id}) ដោយជោគជ័យ`)
     } else {
+      const existingStudent = students.find(s => s.id === addEditModal.studentId)
+      const prevClass = String(existingStudent?.class || '').trim()
+      const nextClass = String(formData.class || '').trim()
+      const existingHistory = Array.isArray(existingStudent?.classHistory) ? existingStudent.classHistory : []
+      if (prevClass && nextClass && prevClass !== nextClass) {
+        const todayStr = new Date().toISOString().split('T')[0]
+        payload = {
+          ...existingStudent,
+          ...payload,
+          previousClass: prevClass,
+          classHistory: [
+            {
+              from: prevClass,
+              to: nextClass,
+              type: 'transfer',
+              changedAt: todayStr,
+              reason: 'កែប្រែក្នុងបញ្ជីសិស្ស'
+            },
+            ...existingHistory
+          ]
+        }
+      } else if (existingStudent) {
+        payload = {
+          ...existingStudent,
+          ...payload
+        }
+      }
       setStudents(students.map(s => s.id === addEditModal.studentId ? payload : s))
       showToast(`បានកែសម្រួលព័ត៌មានសិស្ស "${formData.name}" ដោយជោគជ័យ`)
     }
@@ -518,7 +754,10 @@ export default function AdminStudents({ onNavigate }) {
 
     // Sync to Cloud Firebase & cache
     try {
-      await api('students.save', { student: payload })
+      const saveRes = await api('students.save', { student: payload })
+      if (saveRes?.data?.docId && !payload.docId) {
+        setStudents(prev => prev.map(s => s.id === payload.id ? { ...s, docId: saveRes.data.docId } : s))
+      }
     } catch (err) {
       console.error('Firebase save error:', err)
     }
@@ -576,16 +815,14 @@ export default function AdminStudents({ onNavigate }) {
         const buffer = await file.arrayBuffer()
         const workbook = XLSX.read(buffer, { type: 'array' })
 
-        let detectedSheets = 0
         for (const sheetName of workbook.SheetNames) {
           const worksheet = workbook.Sheets[sheetName]
-          // If sheet is named "10A", "ថ្នាក់ 10A", or "11B", extract clean class
-          const cleanClass = sheetName.replace(/^(ថ្នាក់|ថ្នាក់ទី|\s)+/i, '').trim() || sheetName
-          const csvText = XLSX.utils.sheet_to_csv(worksheet)
-          const sheetRows = parseCSV(csvText, cleanClass)
+          // Use sheet_to_json with header: 1 to preserve commas in addresses and exact cell formatting
+          const sheetArray = XLSX.utils.sheet_to_json(worksheet, { header: 1, defval: '', raw: false })
+          const rawClassFromSheet = sheetName.toLowerCase().includes('students') ? '' : sheetName.replace(/^(ថ្នាក់|ថ្នាក់ទី|\s)+/i, '').trim()
+          const sheetRows = parseStudentRows(sheetArray, rawClassFromSheet || '12A')
           if (sheetRows.length > 0) {
             rows.push(...sheetRows)
-            detectedSheets++
           }
         }
       } else {
@@ -598,14 +835,83 @@ export default function AdminStudents({ onNavigate }) {
         return
       }
 
-      // Auto-Generate unique sequential IDs for all rows to guarantee no duplicates
-      const generatedIds = generateBatchStudentIds(students, rows.length)
-      const finalRows = rows.map((r, idx) => ({
-        ...r,
-        id: generatedIds[idx],
-        studentId: generatedIds[idx],
-        className: r.class
-      }))
+      // Smart match against existing students by ID (អត្តលេខ) so updates never duplicate old students!
+      const toLatinDigits = (s) => String(s || '')
+        .replace(/០/g, '0').replace(/១/g, '1').replace(/២/g, '2')
+        .replace(/៣/g, '3').replace(/៤/g, '4').replace(/៥/g, '5')
+        .replace(/៦/g, '6').replace(/៧/g, '7').replace(/៨/g, '8')
+        .replace(/៩/g, '9')
+
+      const existingById = new Map()
+      students.forEach(s => {
+        if (s.id) existingById.set(toLatinDigits(s.id).trim().toLowerCase(), s)
+        if (s.studentId) existingById.set(toLatinDigits(s.studentId).trim().toLowerCase(), s)
+      })
+
+      const unmatchedCount = rows.filter(r => {
+        const key = toLatinDigits(r.rawId).trim().toLowerCase()
+        return !key || !existingById.has(key)
+      }).length
+      const generatedIds = generateBatchStudentIds(students, unmatchedCount)
+      let newIdx = 0
+
+      const finalRows = rows.map((r) => {
+        const lookupKey = toLatinDigits(r.rawId).trim().toLowerCase()
+        const existing = lookupKey ? existingById.get(lookupKey) : null
+
+        if (existing) {
+          const clsLatin = r.class ? toLatinDigits(r.class).trim() : ''
+          const finalClass = (clsLatin && clsLatin === existing.class) ? existing.class : (r.class || existing.class || '12A')
+          const existingHistory = Array.isArray(existing.classHistory) ? existing.classHistory : []
+          const classChanged = existing.class && finalClass && existing.class !== finalClass
+          const todayStr = new Date().toISOString().split('T')[0]
+          return {
+            id: existing.id,
+            studentId: existing.id,
+            docId: existing.docId || '',
+            _isUpdate: true,
+            _existingDocId: existing.docId || '',
+            name: r.name || existing.name,
+            gender: r.gender || existing.gender || 'M',
+            class: finalClass,
+            className: finalClass,
+            previousClass: classChanged ? existing.class : (existing.previousClass || ''),
+            classHistory: classChanged
+              ? [{ from: existing.class, to: finalClass, type: 'transfer', changedAt: todayStr, reason: 'នាំចូលពី Excel' }, ...existingHistory]
+              : existingHistory,
+            dob: r.dob || existing.dob || '',
+            pobVillage: r.pobVillage || existing.pobVillage || '',
+            pobCommune: r.pobCommune || existing.pobCommune || '',
+            pobDistrict: r.pobDistrict || existing.pobDistrict || '',
+            pobProvince: r.pobProvince || existing.pobProvince || '',
+            phone: r.phone || existing.phone || '',
+            fatherName: r.fatherName || existing.fatherName || '',
+            fatherJob: r.fatherJob || existing.fatherJob || '',
+            fatherPhone: r.fatherPhone || existing.fatherPhone || '',
+            motherName: r.motherName || existing.motherName || '',
+            motherJob: r.motherJob || existing.motherJob || '',
+            motherPhone: r.motherPhone || existing.motherPhone || '',
+            village: r.village || existing.village || '',
+            commune: r.commune || existing.commune || '',
+            district: r.district || existing.district || '',
+            province: r.province || existing.province || '',
+            status: r.status || existing.status || 'active'
+          }
+        }
+
+        const newId = generatedIds[newIdx++]
+        const cls = r.class || '12A'
+        return {
+          ...r,
+          id: newId,
+          studentId: newId,
+          _isUpdate: false,
+          gender: r.gender || 'M',
+          class: cls,
+          className: cls,
+          status: r.status || 'active'
+        }
+      })
 
       setImportModal({
         open: true,
@@ -624,21 +930,22 @@ export default function AdminStudents({ onNavigate }) {
 
   const handleLoadDemoExcel = () => {
     const demoRows = [
-      { name: 'សិស្សគំរូ ក', gender: 'F', class: '12A', dob: '2005-06-18', phone: '012 000 001', parentName: 'អាណាព្យាបាល ក', parentPhone: '012 000 002', status: 'active' },
-      { name: 'សិស្សគំរូ ខ',  gender: 'M', class: '11B', dob: '2006-09-22', phone: '097 000 001', parentName: 'អាណាព្យាបាល ខ',  parentPhone: '097 000 002', status: 'active' },
-      { name: 'សិស្សគំរូ គ',    gender: 'F', class: '10A', dob: '2007-04-12', phone: '088 000 001', parentName: 'អាណាព្យាបាល គ',  parentPhone: '088 000 002', status: 'active' },
+      { name: 'សិស្សគំរូ ក', gender: 'F', class: '12A', dob: '2005-06-18', pobVillage: 'ភូមិកំណើត ក', pobCommune: 'ឃុំកំណើត ក', pobDistrict: 'ស្រុកកំណើត ក', pobProvince: 'តាកែវ', phone: '012 000 001', fatherName: 'ឈ្មោះឪពុក ក', fatherJob: 'កសិករ', fatherPhone: '012 000 002', motherName: 'ឈ្មោះម្តាយ ក', motherJob: 'មេផ្ទះ', motherPhone: '012 000 003', village: 'ភូមិក', commune: 'ឃុំក', district: 'ស្រុកក', province: 'តាកែវ', status: 'active' },
+      { name: 'សិស្សគំរូ ខ', gender: 'M', class: '11B', dob: '2006-09-22', pobVillage: 'ភូមិកំណើត ខ', pobCommune: 'ឃុំកំណើត ខ', pobDistrict: 'ស្រុកកំណើត ខ', pobProvince: 'តាកែវ', phone: '097 000 001', fatherName: 'ឈ្មោះឪពុក ខ', fatherJob: 'លក់ដូរ', fatherPhone: '097 000 002', motherName: 'ឈ្មោះម្តាយ ខ', motherJob: 'លក់ដូរ', motherPhone: '097 000 003', village: 'ភូមិខ', commune: 'ឃុំខ', district: 'ស្រុកខ', province: 'តាកែវ', status: 'active' },
+      { name: 'សិស្សគំរូ គ', gender: 'F', class: '10A', dob: '2007-04-12', pobVillage: 'ភូមិកំណើត គ', pobCommune: 'ឃុំកំណើត គ', pobDistrict: 'ស្រុកកំណើត គ', pobProvince: 'តាកែវ', phone: '088 000 001', fatherName: 'ឈ្មោះឪពុក គ', fatherJob: 'មន្ត្រីរាជការ', fatherPhone: '088 000 002', motherName: 'ឈ្មោះម្តាយ គ', motherJob: 'គ្រូបង្រៀន', motherPhone: '088 000 003', village: 'ភូមិគ', commune: 'ឃុំគ', district: 'ស្រុកគ', province: 'តាកែវ', status: 'active' },
     ]
     const generatedIds = generateBatchStudentIds(students, demoRows.length)
     const finalDemo = demoRows.map((r, idx) => ({
       ...r,
       id: generatedIds[idx],
       studentId: generatedIds[idx],
+      _isUpdate: false,
       className: r.class
     }))
 
     setImportModal({
       open: true,
-      fileName: 'បញ្ជីសិស្ស_គំរូសាកល្បង.csv',
+      fileName: 'បញ្ជីសិស្ស_គំរូសាកល្បង.xlsx',
       parsedData: finalDemo,
       isUploaded: true
     })
@@ -649,11 +956,22 @@ export default function AdminStudents({ onNavigate }) {
 
     setIsImportSaving(true)
     try {
-      // Always Auto-Generate sequential unique IDs based on current state to guarantee no duplicates
-      const generatedIds = generateBatchStudentIds(students, importModal.parsedData.length)
-      const newImported = importModal.parsedData.map((item, idx) => {
-        const finalId = generatedIds[idx]
+      const newCount = importModal.parsedData.filter(item => !item._isUpdate).length
+      const generatedIds = generateBatchStudentIds(students, newCount)
+      let newIdx = 0
+
+      const payloadStudents = importModal.parsedData.map((item) => {
         const cls = item.class || item.className || '12A'
+        if (item._isUpdate) {
+          return {
+            ...item,
+            id: item.id,
+            studentId: item.studentId || item.id,
+            class: cls,
+            className: cls
+          }
+        }
+        const finalId = generatedIds[newIdx++]
         return {
           ...item,
           id: finalId,
@@ -664,11 +982,36 @@ export default function AdminStudents({ onNavigate }) {
       })
 
       // Sync to Cloud Firebase & cache
-      await api('students.import', { students: newImported })
+      await api('students.import', { students: payloadStudents })
 
-      const currentList = [...students, ...newImported]
-      setStudents(currentList)
-      showToast(`បាននាំចូលសិស្សចំនួន ${newImported.length} នាក់ដោយជោគជ័យ (បង្កើតកូដ ${newImported[0].id} ដល់ ${newImported[newImported.length - 1].id})!`)
+      const updateMap = new Map()
+      const brandNew = []
+      payloadStudents.forEach(item => {
+        const clean = { ...item }
+        const wasUpdate = Boolean(clean._isUpdate)
+        delete clean._isUpdate
+        delete clean._existingDocId
+        delete clean.rawId
+        if (wasUpdate) {
+          updateMap.set(String(clean.id).toLowerCase().trim(), clean)
+        } else {
+          brandNew.push(clean)
+        }
+      })
+
+      const mergedExisting = students.map(s => {
+        const key = String(s.id || '').toLowerCase().trim()
+        return updateMap.has(key) ? { ...s, ...updateMap.get(key) } : s
+      })
+      setStudents([...mergedExisting, ...brandNew])
+
+      if (updateMap.size > 0 && brandNew.length > 0) {
+        showToast(`បាន Update សិស្សចាស់ ${updateMap.size} នាក់ និងបន្ថែមសិស្សថ្មី ${brandNew.length} នាក់ដោយជោគជ័យ!`)
+      } else if (updateMap.size > 0) {
+        showToast(`បាន Update ទិន្នន័យសិស្សចាស់ចំនួន ${updateMap.size} នាក់ដោយជោគជ័យ (រក្សាទុក Data ចាស់ដដែល)!`)
+      } else {
+        showToast(`បាននាំចូលសិស្សថ្មីចំនួន ${brandNew.length} នាក់ដោយជោគជ័យ!`)
+      }
       setImportModal({ open: false, parsedData: [], isUploaded: false, fileName: '' })
     } catch (err) {
       console.error('Firebase import error:', err)
@@ -717,26 +1060,35 @@ export default function AdminStudents({ onNavigate }) {
     handleExport('Excel', selectedOnly)
   }
 
-  // ── 2. Download Excel Template ──
-  const handleDownloadTemplate = () => {
-    const headers = ['លេខកូដ (ទុកទទេ - ប្រព័ន្ធបង្កើតអូតូ)', 'ឈ្មោះសិស្ស', 'ភេទ', 'ថ្នាក់', 'ថ្ងៃខែឆ្នាំកំណើត', 'លេខទូរស័ព្ទសិស្ស', 'ឈ្មោះអាណាព្យាបាល', 'លេខទូរស័ព្ទអាណាព្យាបាល', 'ស្ថានភាព']
-    const sampleRows = [
-      ['""', '"សិស្សគំរូ ក"', '"ប្រុស"', '"12A"', '"2005-03-15"', '"012 000 001"', '"អាណាព្យាបាល ក"', '"012 000 002"', '"active"'],
-      ['""', '"សិស្សគំរូ ខ"', '"ស្រី"', '"12B"', '"2005-07-20"', '"098 000 001"', '"អាណាព្យាបាល ខ"', '"098 000 002"', '"active"'],
-      ['""', '"សិស្សគំរូ គ"', '"ប្រុស"', '"12A"', '"2005-11-02"', '"011 000 001"', '"អាណាព្យាបាល គ"', '"011 000 002"', '"active"']
-    ]
-    const csvContent = '\uFEFF' + [headers.join(','), ...sampleRows.map(r => r.join(','))].join('\n')
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' })
-    const url = URL.createObjectURL(blob)
-    const link = document.createElement('a')
-    link.setAttribute('href', url)
-    link.setAttribute('download', 'គំរូ_បញ្ចូលបញ្ជីសិស្ស.csv')
-    document.body.appendChild(link)
-    link.click()
-    document.body.removeChild(link)
-    URL.revokeObjectURL(url)
+  // ── 2. Download Excel Templates (Current Students for Update OR Blank Template) ──
+  const handleDownloadUpdateTemplate = async () => {
+    setExportOpen(false)
+    const list = filteredStudents.length > 0 ? filteredStudents : students
+    if (!list || list.length === 0) {
+      showToast('មិនមានទិន្នន័យសិស្សសម្រាប់ទាញយកទេ')
+      return
+    }
+    try {
+      await exportStudentsUpdateTemplateExcel({
+        students: list,
+        filterClass,
+        blankTemplate: false
+      })
+      showToast(`បានទាញយកបញ្ជីសិស្ស (${list.length} នាក់) សម្រាប់បំពេញ Update រួចរាល់`)
+    } catch (err) {
+      console.error('Template export error:', err)
+      showToast('មានបញ្ហាក្នុងការទាញយកឯកសារ Excel')
+    }
+  }
 
-    showToast('បានទាញយកឯកសារគំរូ (.csv) ដោយជោគជ័យ (លេខកូដទុកទទេ)')
+  const handleDownloadTemplate = async () => {
+    try {
+      await exportStudentsUpdateTemplateExcel({ blankTemplate: true })
+      showToast('បានទាញយកឯកសារគំរូ (.xlsx) ដោយជោគជ័យ (អត្តលេខទុកទទេ)')
+    } catch (err) {
+      console.error('Blank template export error:', err)
+      showToast('មានបញ្ហាក្នុងការទាញយកឯកសារគំរូ')
+    }
   }
 
   // ── 4. Batch Selection Handlers ──
@@ -909,7 +1261,7 @@ export default function AdminStudents({ onNavigate }) {
                   <ChevronDown size={15} strokeWidth={2.5} className={`transition-transform duration-300 ml-0.5 ${exportOpen ? 'rotate-180' : ''}`} />
                 </button>
                 {exportOpen && (
-                  <div className="absolute right-0 mt-2 w-56 bg-white border border-slate-100 rounded-xl shadow-[0_10px_40px_-10px_rgba(0,0,0,0.15)] z-50 overflow-hidden py-2">
+                  <div className="absolute right-0 mt-2 w-64 bg-white border border-slate-100 rounded-xl shadow-[0_10px_40px_-10px_rgba(0,0,0,0.15)] z-50 overflow-hidden py-2">
                     <button
                       type="button"
                       onClick={() => handleExport('PDF', false)}
@@ -925,6 +1277,14 @@ export default function AdminStudents({ onNavigate }) {
                     >
                       <FileCode size={16} className="text-emerald-500 group-hover:scale-110 transition-transform" />
                       <span>Export as Excel</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleDownloadUpdateTemplate}
+                      className="flex items-center gap-3 w-full px-5 py-3 text-left text-[13px] font-bold text-emerald-700 bg-emerald-50/50 hover:bg-emerald-50 transition-colors group cursor-pointer border-y border-emerald-100/60"
+                    >
+                      <FileSpreadsheet size={16} className="text-emerald-600 group-hover:scale-110 transition-transform shrink-0" />
+                      <span>Excel សម្រាប់ Update ទិន្នន័យ</span>
                     </button>
                     <button
                       type="button"
@@ -985,11 +1345,11 @@ export default function AdminStudents({ onNavigate }) {
 
         {/* ── Table Area ── */}
         <div className="w-full overflow-x-auto custom-scrollbar relative min-h-[400px]">
-          <table className="w-full text-left border-collapse min-w-[950px]">
+          <table className="w-full text-left border-collapse min-w-[1000px]">
             <thead>
-              <tr className="border-b border-slate-100 bg-slate-50/50">
+              <tr className="border-b border-slate-100 bg-slate-50/60">
                 {/* Batch Master Checkbox */}
-                <th className="py-4 px-4 w-12 text-center">
+                <th className="py-3.5 px-4 w-12 text-center">
                   <input
                     type="checkbox"
                     checked={paginatedData.length > 0 && paginatedData.every(s => selectedStudentIds.includes(s.id))}
@@ -998,20 +1358,25 @@ export default function AdminStudents({ onNavigate }) {
                     title="ជ្រើសរើសទាំងអស់លើទំព័រនេះ"
                   />
                 </th>
-                <th className="py-4 px-5 text-[11px] font-bold text-slate-400 uppercase tracking-wider min-w-[110px] whitespace-nowrap">លេខកូដ</th>
-                <th className="py-4 px-5 text-[11px] font-bold text-slate-400 uppercase tracking-wider min-w-[180px]">ឈ្មោះសិស្ស</th>
-                <th className="py-4 px-5 text-[11px] font-bold text-slate-400 uppercase tracking-wider w-20 text-center">ភេទ</th>
-                <th className="py-4 px-5 text-[11px] font-bold text-slate-400 uppercase tracking-wider w-20 text-center">ថ្នាក់</th>
-                <th className="py-4 px-5 text-[11px] font-bold text-slate-400 uppercase tracking-wider min-w-[120px]">ថ្ងៃខែឆ្នាំកំណើត</th>
-                <th className="py-4 px-5 text-[11px] font-bold text-slate-400 uppercase tracking-wider min-w-[130px]">លេខទូរស័ព្ទសិស្ស</th>
-                <th className="py-4 px-5 text-[11px] font-bold text-slate-400 uppercase tracking-wider min-w-[190px]">អាណាព្យាបាល</th>
-                <th className="py-4 px-5 text-[11px] font-bold text-slate-400 uppercase tracking-wider text-center min-w-[130px]">ស្ថានភាព</th>
-                <th className="py-4 px-5 text-[11px] font-bold text-slate-400 uppercase tracking-wider text-center min-w-[120px]">សកម្មភាព</th>
+                <th className="py-3.5 px-4 text-[11px] font-bold text-slate-400 tracking-wider min-w-[95px] whitespace-nowrap">លេខកូដ</th>
+                <th className="py-3.5 px-4 text-[11px] font-bold text-slate-400 tracking-wider min-w-[165px]">ឈ្មោះសិស្ស</th>
+                <th className="py-3.5 px-3 text-[11px] font-bold text-slate-400 tracking-wider w-16 text-center">ភេទ</th>
+                <th className="py-3.5 px-3 text-[11px] font-bold text-slate-400 tracking-wider w-18 text-center">ថ្នាក់</th>
+                <th className="py-3.5 px-4 text-[11px] font-bold text-slate-400 tracking-wider min-w-[115px]">ថ្ងៃខែឆ្នាំកំណើត</th>
+                <th className="py-3.5 px-4 text-[11px] font-bold text-slate-400 tracking-wider min-w-[130px]">ឪពុក</th>
+                <th className="py-3.5 px-4 text-[11px] font-bold text-slate-400 tracking-wider min-w-[130px]">ម្តាយ</th>
+                <th className="py-3.5 px-4 text-[11px] font-bold text-slate-400 tracking-wider min-w-[125px]">លេខទូរស័ព្ទ</th>
+                <th className="py-3.5 px-4 text-[11px] font-bold text-slate-400 tracking-wider text-center min-w-[115px]">ស្ថានភាព</th>
+                <th className="py-3.5 px-4 text-[11px] font-bold text-slate-400 tracking-wider text-center min-w-[110px]">សកម្មភាព</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-50">
               {paginatedData.map((student) => {
                 const isSelected = selectedStudentIds.includes(student.id)
+                const displayPhone = student.phone || student.fatherPhone || student.motherPhone
+                const phoneOwner = !student.phone
+                  ? (student.fatherPhone ? 'ឪពុក' : student.motherPhone ? 'ម្តាយ' : '')
+                  : ''
                 return (
                   <tr
                     key={student.id}
@@ -1028,14 +1393,14 @@ export default function AdminStudents({ onNavigate }) {
                     </td>
 
                     {/* ID */}
-                    <td className="py-3.5 px-5 whitespace-nowrap">
+                    <td className="py-3.5 px-4 whitespace-nowrap">
                       <span className="inline-flex items-center justify-center font-mono font-bold text-[12px] bg-slate-100 text-slate-700 px-3 py-1 rounded-lg border border-slate-200/60 whitespace-nowrap tracking-wider shadow-xs">
                         {student.id}
                       </span>
                     </td>
 
                     {/* Name */}
-                    <td className="py-3.5 px-5">
+                    <td className="py-3.5 px-4">
                       <div className="flex items-center gap-3">
                         <div className="w-9 h-9 rounded-full bg-gradient-to-br from-indigo-500 to-blue-600 text-white flex items-center justify-center font-bold text-[13px] shadow-sm flex-shrink-0">
                           {student.name.charAt(0)}
@@ -1047,7 +1412,7 @@ export default function AdminStudents({ onNavigate }) {
                     </td>
 
                     {/* Gender */}
-                    <td className="py-3.5 px-5 text-center">
+                    <td className="py-3.5 px-3 text-center">
                       <span className={`inline-flex items-center justify-center px-2 py-0.5 rounded-full text-[11px] font-bold ${
                         student.gender === 'F' ? 'bg-pink-50 text-pink-600 border border-pink-100' : 'bg-blue-50 text-blue-600 border border-blue-100'
                       }`}>
@@ -1056,57 +1421,57 @@ export default function AdminStudents({ onNavigate }) {
                     </td>
 
                     {/* Class */}
-                    <td className="py-3.5 px-5 text-center">
+                    <td className="py-3.5 px-3 text-center">
                       <span className="inline-flex items-center justify-center px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 font-bold text-[12px]">
                         {student.class}
                       </span>
                     </td>
 
                     {/* DOB */}
-                    <td className="py-3.5 px-5 text-[12px] font-medium text-slate-500">
+                    <td className="py-3.5 px-4 text-[12px] font-medium text-slate-500 whitespace-nowrap">
                       <div className="flex items-center gap-1.5">
                         <Calendar size={13} className="text-slate-400" />
                         <span>{student.dob || '—'}</span>
                       </div>
                     </td>
 
-                    {/* Student Phone */}
-                    <td className="py-3.5 px-5 text-[12px] font-medium text-slate-600">
-                      {student.phone ? (
-                        <a href={`tel:${student.phone}`} className="flex items-center gap-1.5 hover:text-indigo-600">
-                          <Phone size={12} className="text-slate-400" />
-                          <span>{student.phone}</span>
+                    {/* Father Name */}
+                    <td className="py-3.5 px-4 text-[12.5px] font-semibold text-slate-700">
+                      {student.fatherName || '—'}
+                    </td>
+
+                    {/* Mother Name */}
+                    <td className="py-3.5 px-4 text-[12.5px] font-semibold text-slate-700">
+                      {student.motherName || '—'}
+                    </td>
+
+                    {/* Phone */}
+                    <td className="py-3.5 px-4 text-[12px] font-medium text-slate-600 whitespace-nowrap">
+                      {displayPhone ? (
+                        <a href={`tel:${displayPhone}`} className="inline-flex items-center gap-1.5 hover:text-indigo-600">
+                          <Phone size={12} className="text-slate-400 shrink-0" />
+                          <span>{displayPhone}</span>
+                          {phoneOwner && (
+                            <span className="text-[10px] font-bold text-slate-400">({phoneOwner})</span>
+                          )}
                         </a>
                       ) : '—'}
                     </td>
 
-                    {/* Parent Info */}
-                    <td className="py-3.5 px-5">
-                      <div>
-                        <p className="text-[12px] font-bold text-slate-700">{student.parentName || '—'}</p>
-                        {student.parentPhone && (
-                          <a href={`tel:${student.parentPhone}`} className="text-[11px] font-medium text-slate-400 hover:text-indigo-600 flex items-center gap-1 mt-0.5">
-                            <Phone size={10} />
-                            <span>{student.parentPhone}</span>
-                          </a>
-                        )}
-                      </div>
-                    </td>
-
                     {/* Status */}
-                    <td className="py-3.5 px-5 text-center">
+                    <td className="py-3.5 px-4 text-center">
                       {getStatusBadge(student.status)}
                     </td>
 
                     {/* Actions */}
-                    <td className="py-3.5 px-5 text-center">
+                    <td className="py-3.5 px-4 text-center">
                       <div className="flex items-center justify-center gap-1.5">
-                        {/* 3. View Student Profile Modal */}
+                        {/* View Student Profile Modal */}
                         <button
                           type="button"
                           onClick={() => setProfileModal({ open: true, student })}
                           className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 border border-transparent hover:border-indigo-100 transition-all"
-                          title="មើលប្រវត្តិរូបសិស្ស"
+                          title="មើលព័ត៌មានលម្អិតសិស្ស"
                         >
                           <Eye size={14} />
                         </button>
@@ -1137,7 +1502,7 @@ export default function AdminStudents({ onNavigate }) {
               })}
               {filteredStudents.length === 0 && (
                 <tr>
-                  <td colSpan="10" className="py-24 text-center">
+                  <td colSpan="11" className="py-24 text-center">
                     <div className="flex flex-col items-center justify-center text-slate-400">
                       <div className="w-16 h-16 rounded-full bg-slate-50 flex items-center justify-center mb-4">
                         <Search size={28} className="text-slate-300" />
@@ -1444,29 +1809,183 @@ export default function AdminStudents({ onNavigate }) {
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                {/* Parent Name */}
-                <div>
-                  <label className="block text-[12px] font-bold text-slate-700 mb-1">ឈ្មោះអាណាព្យាបាល</label>
-                  <input
-                    type="text"
-                    value={formData.parentName}
-                    onChange={e => setFormData({ ...formData, parentName: e.target.value })}
-                    className="w-full bg-white border border-slate-200 text-slate-800 py-2 px-3 rounded-xl font-medium text-[13px] focus:outline-none focus:border-indigo-400 focus:ring-4 focus:ring-indigo-100 transition-all shadow-sm"
-                    placeholder="ឈ្មោះឪពុក ឬម្តាយ"
-                  />
+              {/* Place of Birth */}
+              <div className="p-3.5 rounded-2xl bg-slate-50/90 border border-slate-200/80 space-y-2.5">
+                <p className="text-[12px] font-black text-slate-700 flex items-center gap-1.5">
+                  <MapPin size={13} className="text-slate-500" />
+                  <span>ទីកន្លែងកំណើត (POB)</span>
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-600 mb-1">ភូមិ</label>
+                    <input
+                      type="text"
+                      value={formData.pobVillage}
+                      onChange={e => setFormData({ ...formData, pobVillage: e.target.value })}
+                      className="w-full bg-white border border-slate-200 text-slate-800 py-1.5 px-3 rounded-xl font-medium text-[12.5px] focus:outline-none focus:border-indigo-400 focus:ring-4 focus:ring-indigo-100 transition-all shadow-sm"
+                      placeholder="ភូមិ..."
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-600 mb-1">ឃុំ/ សង្កាត់</label>
+                    <input
+                      type="text"
+                      value={formData.pobCommune}
+                      onChange={e => setFormData({ ...formData, pobCommune: e.target.value })}
+                      className="w-full bg-white border border-slate-200 text-slate-800 py-1.5 px-3 rounded-xl font-medium text-[12.5px] focus:outline-none focus:border-indigo-400 focus:ring-4 focus:ring-indigo-100 transition-all shadow-sm"
+                      placeholder="ឃុំ/ សង្កាត់..."
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-600 mb-1">ស្រុក</label>
+                    <input
+                      type="text"
+                      value={formData.pobDistrict}
+                      onChange={e => setFormData({ ...formData, pobDistrict: e.target.value })}
+                      className="w-full bg-white border border-slate-200 text-slate-800 py-1.5 px-3 rounded-xl font-medium text-[12.5px] focus:outline-none focus:border-indigo-400 focus:ring-4 focus:ring-indigo-100 transition-all shadow-sm"
+                      placeholder="ស្រុក..."
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-600 mb-1">ខេត្ត</label>
+                    <input
+                      type="text"
+                      value={formData.pobProvince}
+                      onChange={e => setFormData({ ...formData, pobProvince: e.target.value })}
+                      className="w-full bg-white border border-slate-200 text-slate-800 py-1.5 px-3 rounded-xl font-medium text-[12.5px] focus:outline-none focus:border-indigo-400 focus:ring-4 focus:ring-indigo-100 transition-all shadow-sm"
+                      placeholder="ខេត្ត..."
+                    />
+                  </div>
                 </div>
+              </div>
 
-                {/* Parent Phone */}
-                <div>
-                  <label className="block text-[12px] font-bold text-slate-700 mb-1">លេខទូរស័ព្ទអាណាព្យាបាល</label>
-                  <input
-                    type="text"
-                    value={formData.parentPhone}
-                    onChange={e => setFormData({ ...formData, parentPhone: e.target.value })}
-                    className="w-full bg-white border border-slate-200 text-slate-800 py-2 px-3 rounded-xl font-medium text-[13px] focus:outline-none focus:border-indigo-400 focus:ring-4 focus:ring-indigo-100 transition-all shadow-sm"
-                    placeholder="012 345 678"
-                  />
+              {/* Father Info: គោត្តនាម និងនាម | មុខរបរ | លេខទូរស័ព្ទ */}
+              <div className="p-3.5 rounded-2xl bg-orange-50/50 border border-orange-200/70 space-y-2.5">
+                <div className="flex items-center gap-1.5 text-[12px] font-black text-slate-700">
+                  <User size={14} className="text-orange-600" />
+                  <span>ព័ត៌មានឪពុក</span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-500 mb-1">គោត្តនាម និងនាម</label>
+                    <input
+                      type="text"
+                      value={formData.fatherName}
+                      onChange={e => setFormData({ ...formData, fatherName: e.target.value })}
+                      className="w-full bg-white border border-slate-200 text-slate-800 py-1.5 px-3 rounded-xl font-medium text-[13px] focus:outline-none focus:border-indigo-400 focus:ring-4 focus:ring-indigo-100 transition-all shadow-2xs"
+                      placeholder="ឈ្មោះឪពុក"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-500 mb-1">មុខរបរ</label>
+                    <input
+                      type="text"
+                      value={formData.fatherJob}
+                      onChange={e => setFormData({ ...formData, fatherJob: e.target.value })}
+                      className="w-full bg-white border border-slate-200 text-slate-800 py-1.5 px-3 rounded-xl font-medium text-[13px] focus:outline-none focus:border-indigo-400 focus:ring-4 focus:ring-indigo-100 transition-all shadow-2xs"
+                      placeholder="មុខរបរឪពុក"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-500 mb-1">លេខទូរស័ព្ទ</label>
+                    <input
+                      type="text"
+                      value={formData.fatherPhone}
+                      onChange={e => setFormData({ ...formData, fatherPhone: e.target.value })}
+                      className="w-full bg-white border border-slate-200 text-slate-800 py-1.5 px-3 rounded-xl font-medium text-[13px] focus:outline-none focus:border-indigo-400 focus:ring-4 focus:ring-indigo-100 transition-all shadow-2xs"
+                      placeholder="012 345 678"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Mother Info: គោត្តនាម និងនាម | មុខរបរ | លេខទូរស័ព្ទ */}
+              <div className="p-3.5 rounded-2xl bg-pink-50/40 border border-pink-200/70 space-y-2.5">
+                <div className="flex items-center gap-1.5 text-[12px] font-black text-slate-700">
+                  <User size={14} className="text-pink-600" />
+                  <span>ព័ត៌មានម្តាយ</span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-500 mb-1">គោត្តនាម និងនាម</label>
+                    <input
+                      type="text"
+                      value={formData.motherName}
+                      onChange={e => setFormData({ ...formData, motherName: e.target.value })}
+                      className="w-full bg-white border border-slate-200 text-slate-800 py-1.5 px-3 rounded-xl font-medium text-[13px] focus:outline-none focus:border-indigo-400 focus:ring-4 focus:ring-indigo-100 transition-all shadow-2xs"
+                      placeholder="ឈ្មោះម្តាយ"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-500 mb-1">មុខរបរ</label>
+                    <input
+                      type="text"
+                      value={formData.motherJob}
+                      onChange={e => setFormData({ ...formData, motherJob: e.target.value })}
+                      className="w-full bg-white border border-slate-200 text-slate-800 py-1.5 px-3 rounded-xl font-medium text-[13px] focus:outline-none focus:border-indigo-400 focus:ring-4 focus:ring-indigo-100 transition-all shadow-2xs"
+                      placeholder="មុខរបរម្តាយ"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-500 mb-1">លេខទូរស័ព្ទ</label>
+                    <input
+                      type="text"
+                      value={formData.motherPhone}
+                      onChange={e => setFormData({ ...formData, motherPhone: e.target.value })}
+                      className="w-full bg-white border border-slate-200 text-slate-800 py-1.5 px-3 rounded-xl font-medium text-[13px] focus:outline-none focus:border-indigo-400 focus:ring-4 focus:ring-indigo-100 transition-all shadow-2xs"
+                      placeholder="012 345 678"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Current Address: Village, Commune, District, Province */}
+              <div className="p-3.5 rounded-2xl bg-slate-50/90 border border-slate-200/70 space-y-2.5">
+                <div className="flex items-center gap-1.5 text-[12px] font-bold text-slate-700">
+                  <MapPin size={14} className="text-indigo-500" />
+                  <span>ទីលំនៅបច្ចុប្បន្ន</span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-500 mb-1">ភូមិ</label>
+                    <input
+                      type="text"
+                      value={formData.village}
+                      onChange={e => setFormData({ ...formData, village: e.target.value })}
+                      className="w-full bg-white border border-slate-200 text-slate-800 py-1.5 px-3 rounded-xl font-medium text-[13px] focus:outline-none focus:border-indigo-400 focus:ring-4 focus:ring-indigo-100 transition-all shadow-2xs"
+                      placeholder="ឈ្មោះភូមិ"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-500 mb-1">ឃុំ / សង្កាត់</label>
+                    <input
+                      type="text"
+                      value={formData.commune}
+                      onChange={e => setFormData({ ...formData, commune: e.target.value })}
+                      className="w-full bg-white border border-slate-200 text-slate-800 py-1.5 px-3 rounded-xl font-medium text-[13px] focus:outline-none focus:border-indigo-400 focus:ring-4 focus:ring-indigo-100 transition-all shadow-2xs"
+                      placeholder="ឈ្មោះឃុំ/សង្កាត់"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-500 mb-1">ស្រុក / ខណ្ឌ</label>
+                    <input
+                      type="text"
+                      value={formData.district}
+                      onChange={e => setFormData({ ...formData, district: e.target.value })}
+                      className="w-full bg-white border border-slate-200 text-slate-800 py-1.5 px-3 rounded-xl font-medium text-[13px] focus:outline-none focus:border-indigo-400 focus:ring-4 focus:ring-indigo-100 transition-all shadow-2xs"
+                      placeholder="ឈ្មោះស្រុក/ខណ្ឌ"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-500 mb-1">ខេត្ត / រាជធានី</label>
+                    <input
+                      type="text"
+                      value={formData.province}
+                      onChange={e => setFormData({ ...formData, province: e.target.value })}
+                      className="w-full bg-white border border-slate-200 text-slate-800 py-1.5 px-3 rounded-xl font-medium text-[13px] focus:outline-none focus:border-indigo-400 focus:ring-4 focus:ring-indigo-100 transition-all shadow-2xs"
+                      placeholder="ឈ្មោះខេត្ត/រាជធានី"
+                    />
+                  </div>
                 </div>
               </div>
 
@@ -1575,24 +2094,36 @@ export default function AdminStudents({ onNavigate }) {
             {/* Modal Body */}
             <div className="p-6 flex flex-col gap-5 max-h-[75vh] overflow-y-auto custom-scrollbar">
 
-              {/* Step 1: Download Sample Template Card */}
-              <div className="bg-slate-50 border border-slate-200/80 rounded-xl p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
-                <div className="flex items-center gap-3">
-                  <div className="w-8 h-8 rounded-lg bg-white border border-slate-200 flex items-center justify-center text-slate-600 flex-shrink-0 shadow-xs">
+              {/* Step 1: Download Sample Template or Current Data Card */}
+              <div className="bg-slate-50 border border-slate-200/80 rounded-xl p-4 flex flex-col gap-3">
+                <div className="flex items-start gap-3">
+                  <div className="w-8 h-8 rounded-lg bg-white border border-slate-200 flex items-center justify-center text-indigo-600 flex-shrink-0 shadow-xs">
                     <Download size={15} />
                   </div>
-                  <div>
-                    <p className="text-[13px] font-bold text-slate-700">ទាញយកឯកសារគំរូ (Template)</p>
-                    <p className="text-[11px] text-slate-400">ទាញយកឯកសារគំរូសម្រាប់បំពេញទិន្នន័យសិស្ស (ជួរឈរលេខកូដអាចទុកទទេបាន)</p>
+                  <div className="flex-1">
+                    <p className="text-[13px] font-bold text-slate-700">ជំហានទី ១៖ ទាញយកឯកសារ Excel (.xlsx)</p>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      សម្រាប់ Update សិស្សចាស់ សូមទាញយក <strong>បញ្ជីសិស្សបច្ចុប្បន្ន</strong> (រក្សាអត្តលេខដដែល) រួចបំពេញ ទីកន្លែងកំណើត, ឪពុក (ឈ្មោះ/មុខរបរ/លេខទូរស័ព្ទ), ម្តាយ (ឈ្មោះ/មុខរបរ/លេខទូរស័ព្ទ), ទីលំនៅបច្ចុប្បន្ន ហើយ Upload ចូលវិញ។
+                    </p>
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={handleDownloadTemplate}
-                  className="px-3.5 py-1.5 rounded-lg bg-white border border-slate-200 text-slate-700 hover:text-indigo-600 hover:border-indigo-200 text-[12px] font-bold shadow-xs transition-all whitespace-nowrap cursor-pointer"
-                >
-                  ទាញយកគំរូ (.csv)
-                </button>
+                <div className="flex flex-wrap items-center gap-2 pl-11">
+                  <button
+                    type="button"
+                    onClick={handleDownloadUpdateTemplate}
+                    className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[12px] font-bold shadow-xs transition-all whitespace-nowrap cursor-pointer flex items-center gap-1.5"
+                  >
+                    <Download size={13} />
+                    <span>ទាញយកបញ្ជីសិស្សបច្ចុប្បន្ន (.xlsx)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDownloadTemplate}
+                    className="px-3.5 py-1.5 rounded-lg bg-white border border-slate-200 text-slate-700 hover:text-indigo-600 hover:border-indigo-200 text-[12px] font-bold shadow-xs transition-all whitespace-nowrap cursor-pointer"
+                  >
+                    គំរូទទេសម្រាប់សិស្សថ្មី (.xlsx)
+                  </button>
+                </div>
               </div>
 
               {/* Step 2: Upload Dropzone */}
@@ -1646,60 +2177,106 @@ export default function AdminStudents({ onNavigate }) {
               </div>
 
               {/* Step 3: Preview Parsed Data */}
-              {importModal.isUploaded && importModal.parsedData.length > 0 && (
+              {importModal.isUploaded && importModal.parsedData.length > 0 && (() => {
+                const updateCount = importModal.parsedData.filter(r => r._isUpdate).length
+                const newCount = importModal.parsedData.length - updateCount
+                return (
                 <div className="flex flex-col gap-3 animate-in fade-in duration-200">
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
                       <span className="w-2 h-2 rounded-full bg-emerald-500 inline-block" />
                       <span className="text-[13px] font-bold text-slate-700">
                         ទិន្នន័យដែលបានផ្ទៀងផ្ទាត់ ({importModal.parsedData.length} សិស្ស)
                       </span>
                     </div>
-                    <span className="text-[11px] font-bold text-emerald-600 bg-emerald-50 px-2.5 py-0.5 rounded-full border border-emerald-100">
-                      រួចរាល់សម្រាប់ការនាំចូល
+                    <div className="flex items-center gap-1.5">
+                      {updateCount > 0 && (
+                        <span className="text-[11px] font-bold text-amber-700 bg-amber-50 px-2.5 py-0.5 rounded-full border border-amber-200">
+                          Update ចាស់៖ {updateCount} នាក់
+                        </span>
+                      )}
+                      {newCount > 0 && (
+                        <span className="text-[11px] font-bold text-emerald-700 bg-emerald-50 px-2.5 py-0.5 rounded-full border border-emerald-200">
+                          សិស្សថ្មី៖ {newCount} នាក់
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Smart Merge / Auto-ID Banner */}
+                  <div className="bg-indigo-50/80 border border-indigo-100 rounded-xl px-3.5 py-2 text-[12px] text-indigo-800 flex items-center gap-2 shadow-2xs">
+                    <Sparkles size={14} className="text-indigo-600 shrink-0" />
+                    <span>
+                      {updateCount > 0
+                        ? <>សិស្សដែលមាន <strong>អត្តលេខ</strong> ដូចក្នុងប្រព័ន្ធ នឹងត្រូវបាន <strong>Update បន្ថែមព័ត៌មានថ្មី</strong> ដោយមិនស្ទួន និងមិនប៉ះពាល់ទិន្នន័យវត្តមានចាស់ឡើយ។</>
+                        : <>ប្រព័ន្ធបាន <strong>Auto-Generate លេខកូដសិស្ស</strong> ដោយស្វ័យប្រវត្តិតាមលំដាប់ ដើម្បីធានាថាមិនមានការស្ទួនលេខកូដគ្នាឡើយ។</>
+                      }
                     </span>
                   </div>
 
-                  {/* Auto-ID Banner */}
-                  <div className="bg-indigo-50/80 border border-indigo-100 rounded-xl px-3.5 py-2 text-[12px] text-indigo-800 flex items-center gap-2 shadow-2xs">
-                    <Sparkles size={14} className="text-indigo-600 shrink-0" />
-                    <span>ប្រព័ន្ធបាន <strong>Auto-Generate លេខកូដសិស្ស</strong> ដោយស្វ័យប្រវត្តិតាមលំដាប់ ដើម្បីធានាថាមិនមានការស្ទួនលេខកូដគ្នាឡើយ។</span>
-                  </div>
-
-                  <div className="border border-slate-200/80 rounded-xl overflow-hidden max-h-48 overflow-y-auto custom-scrollbar">
+                  <div className="border border-slate-200/80 rounded-xl overflow-hidden max-h-56 overflow-y-auto custom-scrollbar">
                     <table className="w-full text-left border-collapse text-[12px]">
                       <thead>
                         <tr className="bg-slate-50 border-b border-slate-200/80 text-slate-500 font-bold">
-                          <th className="py-2.5 px-3">លេខកូដ (Auto-ID)</th>
+                          <th className="py-2.5 px-3">អត្តលេខ</th>
+                          <th className="py-2.5 px-3">ប្រភេទ</th>
                           <th className="py-2.5 px-3">ឈ្មោះ</th>
-                          <th className="py-2.5 px-3">ភេទ</th>
                           <th className="py-2.5 px-3">ថ្នាក់</th>
-                          <th className="py-2.5 px-3">ទូរស័ព្ទ</th>
-                          <th className="py-2.5 px-3">អាណាព្យាបាល</th>
+                          <th className="py-2.5 px-3">ទីកន្លែងកំណើត</th>
+                          <th className="py-2.5 px-3">ឪពុក (ឈ្មោះ / មុខរបរ / ទូរស័ព្ទ)</th>
+                          <th className="py-2.5 px-3">ម្តាយ (ឈ្មោះ / មុខរបរ / ទូរស័ព្ទ)</th>
+                          <th className="py-2.5 px-3">ទីលំនៅបច្ចុប្បន្ន</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100 text-slate-700">
-                        {importModal.parsedData.map((row, i) => (
-                          <tr key={i} className="hover:bg-slate-50/50">
-                            <td className="py-2 px-3 font-mono font-bold">
-                              <span className="bg-indigo-50 text-indigo-700 border border-indigo-200 px-2 py-0.5 rounded-md text-[11px]">
-                                {row.id}
-                              </span>
-                            </td>
-                            <td className="py-2 px-3 font-bold">{row.name}</td>
-                            <td className="py-2 px-3">{row.gender === 'F' ? 'ស្រី' : 'ប្រុស'}</td>
-                            <td className="py-2 px-3">{row.class}</td>
-                            <td className="py-2 px-3 text-slate-500">{row.phone || '-'}</td>
-                            <td className="py-2 px-3 text-slate-500">
-                              {row.parentName ? `${row.parentName} ${row.parentPhone ? `(${row.parentPhone})` : ''}` : '-'}
-                            </td>
-                          </tr>
-                        ))}
+                        {importModal.parsedData.slice(0, 100).map((row, i) => {
+                          const pobParts = [
+                            row.pobVillage ? `ភូមិ${row.pobVillage}` : '',
+                            row.pobCommune ? `ឃុំ${row.pobCommune}` : '',
+                            row.pobDistrict ? `ស្រុក${row.pobDistrict}` : '',
+                            row.pobProvince ? `ខេត្ត${row.pobProvince}` : ''
+                          ].filter(Boolean)
+                          const addrParts = [
+                            row.village ? `ភូមិ${row.village}` : '',
+                            row.commune ? `ឃុំ${row.commune}` : '',
+                            row.district ? `ស្រុក${row.district}` : '',
+                            row.province ? `ខេត្ត${row.province}` : ''
+                          ].filter(Boolean)
+                          const fatherStr = [row.fatherName, row.fatherJob, row.fatherPhone].filter(Boolean).join(' • ')
+                          const motherStr = [row.motherName, row.motherJob, row.motherPhone].filter(Boolean).join(' • ')
+                          return (
+                            <tr key={i} className="hover:bg-slate-50/50">
+                              <td className="py-2 px-3 font-mono font-bold whitespace-nowrap">
+                                <span className={`px-2 py-0.5 rounded-md text-[11px] border ${
+                                  row._isUpdate
+                                    ? 'bg-amber-50 text-amber-700 border-amber-200'
+                                    : 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                                }`}>
+                                  {row.id}
+                                </span>
+                              </td>
+                              <td className="py-2 px-3 whitespace-nowrap">
+                                <span className={`text-[10.5px] font-bold px-2 py-0.5 rounded-full ${
+                                  row._isUpdate ? 'bg-amber-100 text-amber-800' : 'bg-emerald-100 text-emerald-700'
+                                }`}>
+                                  {row._isUpdate ? 'Update' : 'ថ្មី'}
+                                </span>
+                              </td>
+                              <td className="py-2 px-3 font-bold whitespace-nowrap">{row.name}</td>
+                              <td className="py-2 px-3 whitespace-nowrap">{row.class}</td>
+                              <td className="py-2 px-3 text-slate-500 text-[11px]">{pobParts.join(' ') || '-'}</td>
+                              <td className="py-2 px-3 text-slate-600 text-[11px]">{fatherStr || '-'}</td>
+                              <td className="py-2 px-3 text-slate-600 text-[11px]">{motherStr || '-'}</td>
+                              <td className="py-2 px-3 text-slate-500 text-[11px]">{addrParts.join(' ') || '-'}</td>
+                            </tr>
+                          )
+                        })}
                       </tbody>
                     </table>
                   </div>
                 </div>
-              )}
+                )
+              })()}
 
             </div>
 
@@ -1925,27 +2502,103 @@ export default function AdminStudents({ onNavigate }) {
                   </div>
                 </div>
 
-                <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-100 flex flex-col gap-1">
-                  <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">អាណាព្យាបាល</span>
-                  <div className="flex items-center gap-2 text-[13px] font-bold text-slate-700 mt-0.5">
-                    <User size={14} className="text-indigo-500" />
-                    <span>{profileModal.student.parentName || 'មិនទាន់កំណត់'}</span>
+                <div className="p-3.5 rounded-2xl bg-orange-50/60 border border-orange-100 flex flex-col gap-1.5">
+                  <span className="text-[11px] font-bold text-orange-700 uppercase tracking-wider">ព័ត៌មានឪពុក</span>
+                  <div className="flex items-center gap-2 text-[13px] font-bold text-slate-700">
+                    <User size={14} className="text-orange-500 shrink-0" />
+                    <span>{profileModal.student.fatherName || 'មិនទាន់កំណត់'}</span>
                   </div>
-                </div>
-
-                <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-100 flex flex-col gap-1">
-                  <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">លេខទូរស័ព្ទអាណាព្យាបាល</span>
-                  <div className="flex items-center gap-2 text-[13px] font-bold text-slate-700 mt-0.5">
-                    <Phone size={14} className="text-emerald-500" />
-                    {profileModal.student.parentPhone ? (
-                      <a href={`tel:${profileModal.student.parentPhone}`} className="hover:text-indigo-600 hover:underline">
-                        {profileModal.student.parentPhone}
+                  <div className="text-[11.5px] text-slate-500">
+                    មុខរបរ៖ <strong className="text-slate-700">{profileModal.student.fatherJob || 'មិនទាន់កំណត់'}</strong>
+                  </div>
+                  <div className="flex items-center gap-1.5 text-[12px] font-bold text-slate-700">
+                    <Phone size={12} className="text-emerald-500 shrink-0" />
+                    {profileModal.student.fatherPhone ? (
+                      <a href={`tel:${profileModal.student.fatherPhone}`} className="hover:text-indigo-600 hover:underline">
+                        {profileModal.student.fatherPhone}
                       </a>
                     ) : (
                       <span className="text-slate-400 font-normal">គ្មាន</span>
                     )}
                   </div>
                 </div>
+
+                <div className="p-3.5 rounded-2xl bg-pink-50/50 border border-pink-100 flex flex-col gap-1.5">
+                  <span className="text-[11px] font-bold text-pink-700 uppercase tracking-wider">ព័ត៌មានម្តាយ</span>
+                  <div className="flex items-center gap-2 text-[13px] font-bold text-slate-700">
+                    <User size={14} className="text-pink-500 shrink-0" />
+                    <span>{profileModal.student.motherName || 'មិនទាន់កំណត់'}</span>
+                  </div>
+                  <div className="text-[11.5px] text-slate-500">
+                    មុខរបរ៖ <strong className="text-slate-700">{profileModal.student.motherJob || 'មិនទាន់កំណត់'}</strong>
+                  </div>
+                  <div className="flex items-center gap-1.5 text-[12px] font-bold text-slate-700">
+                    <Phone size={12} className="text-emerald-500 shrink-0" />
+                    {profileModal.student.motherPhone ? (
+                      <a href={`tel:${profileModal.student.motherPhone}`} className="hover:text-indigo-600 hover:underline">
+                        {profileModal.student.motherPhone}
+                      </a>
+                    ) : (
+                      <span className="text-slate-400 font-normal">គ្មាន</span>
+                    )}
+                  </div>
+                </div>
+
+                <div className="sm:col-span-2 p-3.5 rounded-2xl bg-slate-50 border border-slate-100 flex flex-col gap-1">
+                  <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">ទីកន្លែងកំណើត</span>
+                  <div className="flex items-start gap-2 text-[13px] font-bold text-slate-700 mt-0.5">
+                    <MapPin size={14} className="text-slate-500 mt-0.5 shrink-0" />
+                    <span>
+                      {(profileModal.student.pobVillage || profileModal.student.pobCommune || profileModal.student.pobDistrict || profileModal.student.pobProvince)
+                        ? [
+                            profileModal.student.pobVillage ? `ភូមិ ${profileModal.student.pobVillage}` : '',
+                            profileModal.student.pobCommune ? `ឃុំ/សង្កាត់ ${profileModal.student.pobCommune}` : '',
+                            profileModal.student.pobDistrict ? `ស្រុក ${profileModal.student.pobDistrict}` : '',
+                            profileModal.student.pobProvince ? `ខេត្ត ${profileModal.student.pobProvince}` : ''
+                          ].filter(Boolean).join(' ')
+                        : 'មិនទាន់កំណត់'}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="sm:col-span-2 p-3.5 rounded-2xl bg-slate-50 border border-slate-100 flex flex-col gap-1">
+                  <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">ទីលំនៅបច្ចុប្បន្ន</span>
+                  <div className="flex items-start gap-2 text-[13px] font-bold text-slate-700 mt-0.5">
+                    <MapPin size={14} className="text-indigo-500 mt-0.5 shrink-0" />
+                    <span>
+                      {(profileModal.student.village || profileModal.student.commune || profileModal.student.district || profileModal.student.province)
+                        ? [
+                            profileModal.student.village ? `ភូមិ ${profileModal.student.village}` : '',
+                            profileModal.student.commune ? `ឃុំ ${profileModal.student.commune}` : '',
+                            profileModal.student.district ? `ស្រុក ${profileModal.student.district}` : '',
+                            profileModal.student.province ? `ខេត្ត ${profileModal.student.province}` : ''
+                          ].filter(Boolean).join(' ')
+                        : 'មិនទាន់កំណត់'}
+                    </span>
+                  </div>
+                </div>
+
+                {Array.isArray(profileModal.student.classHistory) && profileModal.student.classHistory.length > 0 && (
+                  <div className="sm:col-span-2 p-3.5 rounded-2xl bg-indigo-50/50 border border-indigo-100 flex flex-col gap-2">
+                    <span className="text-[11px] font-bold text-indigo-700 uppercase tracking-wider flex items-center gap-1.5">
+                      <ArrowRight size={13} className="text-indigo-600" />
+                      <span>ប្រវត្តិប្តូរថ្នាក់ / ឡើងថ្នាក់ ({profileModal.student.classHistory.length})</span>
+                    </span>
+                    <div className="flex flex-col gap-1.5 max-h-36 overflow-y-auto custom-scrollbar pr-1">
+                      {profileModal.student.classHistory.map((h, i) => (
+                        <div key={i} className="bg-white rounded-xl px-3 py-2 border border-indigo-100/80 flex flex-wrap items-center justify-between gap-2 text-[12px]">
+                          <div className="flex items-center gap-1.5 font-bold text-slate-700">
+                            <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-600">{h.from || '-'}</span>
+                            <ArrowRight size={12} className="text-indigo-500" />
+                            <span className="px-2 py-0.5 rounded bg-indigo-50 text-indigo-700">{h.to || '-'}</span>
+                            {h.reason && <span className="text-[11px] font-medium text-slate-500">({h.reason})</span>}
+                          </div>
+                          <span className="text-[11px] font-medium text-slate-400">{h.changedAt || ''}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* Attendance & Discipline Highlights */}

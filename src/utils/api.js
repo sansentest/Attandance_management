@@ -23,6 +23,7 @@ import {
   deleteStudentFromFirestore,
   deleteMultipleStudentsFromFirestore,
   importMultipleStudentsToFirestore,
+  transferStudentsClassInFirestore,
   getStudentDisciplineTrackingFromFirestore,
   getTimestampMillis,
   getInvitationLettersFromFirestore,
@@ -1568,10 +1569,13 @@ export async function api(action, body = {}, token = null) {
     }
 
     case 'students.save': {
-      const student = body.student;
-      if (isFirebaseConfigured() && student) {
+      let savedStudent = body.student;
+      if (isFirebaseConfigured() && savedStudent) {
         try {
-          await saveStudentToFirestore(student);
+          const res = await saveStudentToFirestore(savedStudent);
+          if (res?.success && res.data?.docId) {
+            savedStudent = { ...savedStudent, docId: res.data.docId };
+          }
         } catch (e) {
           console.warn('[Firebase] saveStudent failed:', e);
         }
@@ -1581,16 +1585,62 @@ export async function api(action, body = {}, token = null) {
       try {
         const raw = localStorage.getItem('school_students_cache');
         let list = raw ? JSON.parse(raw) : [];
-        const index = list.findIndex(s => s.id === student.id);
+        const index = list.findIndex(s => s.id === savedStudent.id);
         if (index >= 0) {
-          list[index] = { ...list[index], ...student };
+          list[index] = { ...list[index], ...savedStudent };
         } else {
-          list.unshift(student);
+          list.unshift(savedStudent);
         }
         localStorage.setItem('school_students_cache', JSON.stringify(list));
+        localStorage.removeItem('school_discipline_cache');
       } catch (e) {}
 
-      return { success: true, data: student, message: 'រក្សាទុកព័ត៌មានសិស្សដោយជោគជ័យ' };
+      return { success: true, data: savedStudent, message: 'រក្សាទុកព័ត៌មានសិស្សដោយជោគជ័យ' };
+    }
+
+    case 'students.transferClass': {
+      const transfers = Array.isArray(body?.transfers) ? body.transfers : [];
+      if (transfers.length === 0) {
+        return { success: false, error: 'មិនមានទិន្នន័យសិស្សត្រូវប្តូរថ្នាក់ទេ' };
+      }
+
+      if (isFirebaseConfigured()) {
+        try {
+          await transferStudentsClassInFirestore(transfers);
+        } catch (e) {
+          console.warn('[Firebase] transferStudentsClass failed:', e);
+        }
+      }
+
+      try {
+        const raw = localStorage.getItem('school_students_cache');
+        const list = raw ? JSON.parse(raw) : [];
+        const byId = new Map();
+        transfers.forEach(t => {
+          const key = String(t.id || t.studentId || '').trim().toLowerCase();
+          if (key) byId.set(key, t);
+        });
+        const updated = list.map(item => {
+          const key = String(item?.id || item?.studentId || '').trim().toLowerCase();
+          const patch = byId.get(key);
+          if (!patch) return item;
+          return {
+            ...item,
+            class: patch.class,
+            className: patch.class,
+            previousClass: patch.previousClass ?? item.previousClass ?? '',
+            classHistory: Array.isArray(patch.classHistory) ? patch.classHistory : (item.classHistory || [])
+          };
+        });
+        localStorage.setItem('school_students_cache', JSON.stringify(updated));
+        localStorage.removeItem('school_discipline_cache');
+      } catch (e) {}
+
+      return {
+        success: true,
+        count: transfers.length,
+        message: `បានប្តូរថ្នាក់សិស្ស ${transfers.length} នាក់ដោយជោគជ័យ`
+      };
     }
 
     case 'students.delete': {
@@ -1651,11 +1701,21 @@ export async function api(action, body = {}, token = null) {
       try {
         const raw = localStorage.getItem('school_students_cache');
         let list = raw ? JSON.parse(raw) : [];
-        const existingIds = new Set(list.map(s => s.id));
+        const indexById = new Map();
+        list.forEach((item, idx) => {
+          if (item?.id) indexById.set(String(item.id).toLowerCase().trim(), idx);
+        });
         students.forEach(s => {
-          if (!existingIds.has(s.id)) {
-            list.push(s);
-            existingIds.add(s.id);
+          const clean = { ...s };
+          delete clean._isUpdate;
+          delete clean._existingDocId;
+          const key = String(clean.id || '').toLowerCase().trim();
+          if (key && indexById.has(key)) {
+            const idx = indexById.get(key);
+            list[idx] = { ...list[idx], ...clean };
+          } else {
+            list.push(clean);
+            if (key) indexById.set(key, list.length - 1);
           }
         });
         localStorage.setItem('school_students_cache', JSON.stringify(list));

@@ -1,6 +1,7 @@
 import { forwardRef } from 'react';
 import { getCachedSchoolName } from '../../../utils/api';
 import { getKhmerLunarDateString } from '../../../utils/khmerDate';
+import { getInvitationAbsenceStats } from './exports/absenceStats';
 
 const KH_NUMBERS = ['០', '១', '២', '៣', '៤', '៥', '៦', '៧', '៨', '៩'];
 const toKhmerNum = (num) => String(num ?? '').split('').map((d) => KH_NUMBERS[parseInt(d, 10)] ?? d).join('');
@@ -91,11 +92,17 @@ function SingleInvitationLetter({ student = {}, config = {} }) {
                 - សូមគោរពអញ្ជើញ ៖
               </td>
               <td className="py-0.5 border-none text-black">
-                {student.parentName ? (
-                  <>លោក/លោកស្រី <span className="font-bold border-b border-dotted border-black px-1.5">{student.parentName}</span></>
-                ) : (
-                  <>លោក/លោកស្រី......................................</>
-                )}
+                {(() => {
+                  const guardianName = (student.fatherName && String(student.fatherName).trim())
+                    || (student.motherName && String(student.motherName).trim())
+                    || (student.parentName && String(student.parentName).trim())
+                    || '';
+                  return guardianName ? (
+                    <>លោក/លោកស្រី <span className="font-bold border-b border-dotted border-black px-1.5">{guardianName}</span></>
+                  ) : (
+                    <>លោក/លោកស្រី......................................</>
+                  );
+                })()}
                 {' '}ជាអាណាព្យាបាលសិស្សឈ្មោះ{' '}
                 {student.name ? (
                   <span className="font-bold border-b border-dotted border-black px-2 text-[16px]">{student.name}</span>
@@ -107,7 +114,7 @@ function SingleInvitationLetter({ student = {}, config = {} }) {
                 {' '}អាយុ {student.age ? <span className="font-bold border-b border-dotted border-black px-1.5">{toKhmerNum(student.age)}</span> : '..................'} ឆ្នាំ
                 {' '}រៀនថ្នាក់ទី {student.class ? <span className="font-bold border-b border-dotted border-black px-2">{toKhmerNum(student.class)}</span> : '.....................'} នៃ{schoolName}។
                 <br />
-                ទីលំនៅបច្ចុប្បន្នភូមិ...................................ឃុំ.........................ស្រុក.................ខេត្ត...............
+                ទីលំនៅបច្ចុប្បន្នភូមិ{student.village ? <span className="font-bold border-b border-dotted border-black px-1.5">{student.village}</span> : '...................................'}ឃុំ{student.commune ? <span className="font-bold border-b border-dotted border-black px-1.5">{student.commune}</span> : '.........................'}ស្រុក{student.district ? <span className="font-bold border-b border-dotted border-black px-1.5">{student.district}</span> : '.................'}ខេត្ត{student.province ? <span className="font-bold border-b border-dotted border-black px-1.5">{student.province}</span> : '...............'}
                 <br />
                 <span className="italic font-normal text-[14px]">(បញ្ជាក់៖ប្រសិនបើកូនលោក/លោកស្រីឈប់រៀនហើយ ពុំចាំបាច់អញ្ជើញមកទេ)</span>
               </td>
@@ -119,7 +126,31 @@ function SingleInvitationLetter({ student = {}, config = {} }) {
                 - ដើម្បីចូលរួម ៖
               </td>
               <td className="py-0.5 border-none text-black">
-                ទទួលនូវព័ត៌មានមួយចំនួនដែលពាក់ព័ន្ធនឹងអវត្តមានកូនរបស់លោក/លោកស្រី។
+                ទទួលនូវព័ត៌មានមួយចំនួនដែលពាក់ព័ន្ធនឹងអវត្តមានកូនរបស់លោក/លោកស្រី{' '}
+                {(() => {
+                  const { days: absentDaysVal, hours: absentHoursVal } = getInvitationAbsenceStats(student);
+                  return (
+                    <>
+                      (អវត្តមានសរុប{' '}
+                      {absentDaysVal > 0 ? (
+                        <span className="font-bold border-b border-dotted border-black px-1.5">
+                          {toKhmerNum(absentDaysVal)}
+                        </span>
+                      ) : (
+                        '.......'
+                      )}{' '}
+                      ថ្ងៃ ស្មើនឹង{' '}
+                      {absentHoursVal > 0 ? (
+                        <span className="font-bold border-b border-dotted border-black px-1.5">
+                          {toKhmerNum(absentHoursVal)}
+                        </span>
+                      ) : (
+                        '.......'
+                      )}{' '}
+                      ម៉ោង)។
+                    </>
+                  );
+                })()}
               </td>
             </tr>
 

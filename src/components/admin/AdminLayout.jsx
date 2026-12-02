@@ -20,6 +20,7 @@ import AdminProfile from './profile/AdminProfile'
 import AdminInvitationLetters from './invitation/AdminInvitationLetters'
 import TeacherInvitationLetters from './invitation/TeacherInvitationLetters'
 import AdminStudents from './students/AdminStudents'
+import AdminStudentTransfer from './students/AdminStudentTransfer'
 import AppVersionBadge from '../common/AppVersionBadge'
 
 export default function AdminLayout({ session, onLogout, onUpdateSession }) {
@@ -106,6 +107,7 @@ export default function AdminLayout({ session, onLogout, onUpdateSession }) {
       case 'invitation-letters': return <AdminInvitationLetters session={session} />
       case 'teacher-invitation-letters': return <TeacherInvitationLetters session={session} />
       case 'students': return <AdminStudents onNavigate={setActivePage} />
+      case 'student_transfer': return <AdminStudentTransfer session={session} />
       case 'classes': return <AdminAcademic initialTab="classes" />
       case 'subjects': return <AdminAcademic initialTab="subjects" />
       case 'academic': return <AdminAcademic initialTab="classes" />
@@ -135,9 +137,10 @@ export default function AdminLayout({ session, onLogout, onUpdateSession }) {
       label: 'ការគ្រប់គ្រងការសិក្សា',
       icon: GraduationCap,
       subItems: [
-        { id: 'students',  label: 'បញ្ជីសិស្ស' },
-        { id: 'classes',   label: 'ថ្នាក់ និង មុខវិជ្ជា' },
-        { id: 'timetable', label: 'កាលវិភាគ' }
+        { id: 'students',         label: 'បញ្ជីសិស្ស' },
+        { id: 'student_transfer', label: 'ប្តូរថ្នាក់ / ឡើងថ្នាក់' },
+        { id: 'classes',          label: 'ថ្នាក់ និង មុខវិជ្ជា' },
+        { id: 'timetable',        label: 'កាលវិភាគ' }
       ]
     },
     { id: 'users', label: 'អ្នកប្រើប្រាស់', icon: Users },

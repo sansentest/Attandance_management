@@ -150,14 +150,53 @@ export async function seedStudentsIfEmpty() {
 // ─────────────────────────────────────────────
 const _classStudentsCache = {};
 
+function safeStoreJson(key, value) {
+  const str = typeof value === 'string' ? value : JSON.stringify(value);
+  try {
+    localStorage.setItem(key, str);
+    return true;
+  } catch {
+    try {
+      localStorage.removeItem('school_discipline_cache');
+      localStorage.setItem(key, str);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}
+
+function isLocalStorageCacheFresh(timeKey, ttlMs) {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return true;
+  try {
+    const ts = Number(localStorage.getItem(timeKey) || 0);
+    return ts > 0 && (Date.now() - ts) < ttlMs;
+  } catch {
+    return false;
+  }
+}
+
+function clearPerClassRosterCaches() {
+  try {
+    const toDelete = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && (k.startsWith('school_roster_cache_') || k.startsWith('school_students_cache_'))) {
+        if (k !== 'school_students_cache_time') toDelete.push(k);
+      }
+    }
+    toDelete.forEach((k) => localStorage.removeItem(k));
+  } catch { }
+}
+
 export async function getStudentsFromFirestore(className = '12A', force = false) {
   const now = Date.now();
   if (!force && _classStudentsCache[className] && (now - _classStudentsCache[className].time < STUDENTS_CACHE_TTL_MS)) {
     return _classStudentsCache[className].data;
   }
 
-  // Check localStorage roster cache to avoid unnecessary Firestore reads
-  if (!force) {
+  // Check localStorage roster cache only if still within TTL (or offline)
+  if (!force && isLocalStorageCacheFresh(`school_roster_cache_time_${className}`, STUDENTS_CACHE_TTL_MS)) {
     try {
       const cached = localStorage.getItem(`school_roster_cache_${className}`);
       if (cached) {
@@ -178,18 +217,17 @@ export async function getStudentsFromFirestore(className = '12A', force = false)
 
     if (snap.empty) {
       _classStudentsCache[className] = { data: [], time: now };
-      try {
-        localStorage.setItem(`school_roster_cache_${className}`, JSON.stringify([]));
-      } catch (e) { }
+      safeStoreJson(`school_roster_cache_${className}`, []);
+      safeStoreJson(`school_roster_cache_time_${className}`, String(now));
       return [];
     }
 
     const students = [];
     snap.forEach(d => students.push({ id: d.id, ...d.data() }));
     _classStudentsCache[className] = { data: students, time: now };
-    try {
-      localStorage.setItem(`school_roster_cache_${className}`, JSON.stringify(students));
-    } catch (e) { }
+    safeStoreJson(`school_roster_cache_${className}`, students);
+    safeStoreJson(`school_roster_cache_time_${className}`, String(now));
+    safeStoreJson(`school_students_cache_${className}`, students);
     return students;
   } catch (err) {
     console.error('[Firebase] Failed to fetch students from Firestore:', err);
@@ -1034,8 +1072,8 @@ export async function getAllStudentsFromFirestore(force = false) {
   if (!force && _memoryCache.students.data && (now - _memoryCache.students.time < STUDENTS_CACHE_TTL_MS)) {
     return _memoryCache.students.data;
   }
-  // Check localStorage cache to avoid burning 1,297 Firestore document reads
-  if (!force) {
+  // Check localStorage cache only if still within TTL (or offline)
+  if (!force && isLocalStorageCacheFresh('school_students_cache_time', STUDENTS_CACHE_TTL_MS)) {
     try {
       const cached = localStorage.getItem('school_students_cache');
       if (cached) {
@@ -1098,10 +1136,9 @@ export async function getAllStudentsFromFirestore(force = false) {
     const savedAt = Date.now();
     _memoryCache.students.data = students;
     _memoryCache.students.time = savedAt;
-    try {
-      localStorage.setItem('school_students_cache', JSON.stringify(students));
-      localStorage.setItem('school_students_cache_time', String(savedAt));
-    } catch (e) { }
+    clearPerClassRosterCaches();
+    safeStoreJson('school_students_cache', students);
+    safeStoreJson('school_students_cache_time', String(savedAt));
     return students;
   } catch (err) {
     console.error('[Firebase] getAllStudentsFromFirestore error:', err);

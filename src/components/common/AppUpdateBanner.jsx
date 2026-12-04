@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from 'react'
 import { RefreshCw, Sparkles, X, Loader2 } from 'lucide-react'
-import { APP_VERSION, checkForAppUpdate, applyAppUpdate } from '../../utils/version'
+import { APP_VERSION, checkForAppUpdate, applyAppUpdate, syncVersionCacheState } from '../../utils/version'
 
 const CHECK_COOLDOWN_MS = 60 * 1000
 const BACKGROUND_INTERVAL_MS = 5 * 60 * 1000
@@ -32,9 +32,10 @@ export default function AppUpdateBanner() {
   }, [])
 
   useEffect(() => {
+    syncVersionCacheState()
     const initialTimer = setTimeout(() => {
       runCheck(true)
-    }, 2500)
+    }, 400)
 
     const handleVisibilityOrFocus = () => {
       if (document.visibilityState === 'visible') {

@@ -1055,7 +1055,11 @@ export async function api(action, body = {}, token = null) {
       const cls = body.className || '12A'
       const forceFetch = Boolean(body?.force);
 
-      if (!forceFetch) {
+      const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+      const rosterTs = Number(localStorage.getItem(`school_roster_cache_time_${cls}`) || 0);
+      const rosterFresh = isOffline || (rosterTs > 0 && (Date.now() - rosterTs) < 30 * 60 * 1000);
+
+      if (!forceFetch && rosterFresh) {
         try {
           const cachedRoster = localStorage.getItem(`school_roster_cache_${cls}`);
           if (cachedRoster !== null) {
@@ -1528,7 +1532,11 @@ export async function api(action, body = {}, token = null) {
 
     case 'students.getAll': {
       const forceFetch = Boolean(body?.force);
-      if (!forceFetch) {
+      const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+      const cacheTs = Number(localStorage.getItem('school_students_cache_time') || 0);
+      const isFresh = isOffline || (cacheTs > 0 && (Date.now() - cacheTs) < 30 * 60 * 1000);
+
+      if (!forceFetch && isFresh) {
         try {
           const raw = localStorage.getItem('school_students_cache');
           if (raw !== null) {
@@ -1545,7 +1553,14 @@ export async function api(action, body = {}, token = null) {
           const fbStudents = await getAllStudentsFromFirestore(forceFetch);
           if (fbStudents) {
             try {
-              localStorage.setItem('school_students_cache', JSON.stringify(fbStudents));
+              const serialized = JSON.stringify(fbStudents);
+              try {
+                localStorage.setItem('school_students_cache', serialized);
+              } catch {
+                localStorage.removeItem('school_discipline_cache');
+                localStorage.setItem('school_students_cache', serialized);
+              }
+              localStorage.setItem('school_students_cache_time', String(Date.now()));
             } catch (e) {}
             return { success: true, data: fbStudents };
           }
@@ -1733,7 +1748,15 @@ export async function api(action, body = {}, token = null) {
           if (tracking) {
             try {
               localStorage.setItem('school_discipline_cache', JSON.stringify(tracking));
-            } catch (e) {}
+            } catch (e) {
+              // Store compact discipline entries without raw record arrays if quota is exceeded
+              try {
+                const compact = tracking.map(({ records: _r, cycleRecords: _cr, ...rest }) => rest);
+                localStorage.setItem('school_discipline_cache', JSON.stringify(compact));
+              } catch {
+                localStorage.removeItem('school_discipline_cache');
+              }
+            }
             return { success: true, data: tracking };
           }
         } catch (e) {

@@ -7,6 +7,24 @@ import { dispatchAttendanceNotification } from '../services/telegram'
 
 const OFFLINE_QUEUE_KEY = 'school_offline_attendance_queue'
 const STUDENT_CACHE_PREFIX = 'school_students_cache_'
+const ROSTER_CACHE_PREFIX = 'school_roster_cache_'
+const ROSTER_TIME_PREFIX = 'school_roster_cache_time_'
+
+function safeSetItem(key, val) {
+  try {
+    localStorage.setItem(key, val)
+    return true
+  } catch (e) {
+    // Evict large derived caches (discipline/attendance) if localStorage quota is full
+    try {
+      localStorage.removeItem('school_discipline_cache')
+      localStorage.setItem(key, val)
+      return true
+    } catch {
+      return false
+    }
+  }
+}
 
 /**
  * Check if the browser currently has network connectivity
@@ -105,16 +123,20 @@ function notifyQueueChanged(count) {
 export function cacheStudentRoster(className, students = []) {
   if (!className || !Array.isArray(students)) return
   try {
-    localStorage.setItem(`${STUDENT_CACHE_PREFIX}${className}`, JSON.stringify(students))
-    
+    const serialized = JSON.stringify(students)
+    const nowStr = String(Date.now())
+    safeSetItem(`${ROSTER_CACHE_PREFIX}${className}`, serialized)
+    safeSetItem(`${ROSTER_TIME_PREFIX}${className}`, nowStr)
+    safeSetItem(`${STUDENT_CACHE_PREFIX}${className}`, serialized)
+
     // Also merge into global roster cache
     const globalRaw = localStorage.getItem('school_students_cache')
     let globalList = globalRaw ? JSON.parse(globalRaw) : []
     if (!Array.isArray(globalList)) globalList = []
-    
+
     const others = globalList.filter(s => (s.className || s.class) !== className)
     const merged = [...others, ...students]
-    localStorage.setItem('school_students_cache', JSON.stringify(merged))
+    safeSetItem('school_students_cache', JSON.stringify(merged))
   } catch (e) {
     console.warn('[OfflineCache] Failed to cache students:', e)
   }
@@ -126,6 +148,12 @@ export function cacheStudentRoster(className, students = []) {
 export function getCachedStudentRoster(className) {
   if (!className) return []
   try {
+    const rosterRaw = localStorage.getItem(`${ROSTER_CACHE_PREFIX}${className}`)
+    if (rosterRaw) {
+      const parsed = JSON.parse(rosterRaw)
+      if (Array.isArray(parsed) && parsed.length > 0) return parsed
+    }
+
     const raw = localStorage.getItem(`${STUDENT_CACHE_PREFIX}${className}`)
     if (raw) {
       const parsed = JSON.parse(raw)

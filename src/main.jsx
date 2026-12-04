@@ -3,11 +3,14 @@ import { createRoot } from 'react-dom/client'
 import './index.css'
 import App from './App.jsx'
 
-// Register Service Worker for PWA 1-Click Install
+// Register Service Worker for PWA 1-Click Install using Vite BASE_URL
 if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
   window.addEventListener('load', () => {
-    navigator.serviceWorker.register('/sw.js')
+    const base = import.meta.env.BASE_URL || '/'
+    const swPath = `${base.endsWith('/') ? base : `${base}/`}sw.js`
+    navigator.serviceWorker.register(swPath)
       .then((reg) => {
+        reg.update().catch(() => {})
         console.log('[PWA] Service Worker registered with scope:', reg.scope)
       })
       .catch((err) => {

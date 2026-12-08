@@ -1,62 +1,168 @@
 rules_version = '2';
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Firestore security rules — Ang Roka High School Attendance
+//
+// Every request must come from a signed-in Firebase Authentication account that
+// is linked to an active profile in /users:
+//   /auth_links/{uid}      → { userId }            (Auth account → profile)
+//   /users/{userId}.authUid → the one Auth account that is currently valid
+// Resetting a password creates a new Auth account and repoints authUid, which
+// revokes the old one immediately. Deactivating a user (status: 'inactive')
+// blocks all access.
+//
+// IMPORTANT: deploy these rules only after every active user has signed in
+// once with the new app version (or the admin has set a new password for them).
+// See SECURITY_MIGRATION.md.
+// ─────────────────────────────────────────────────────────────────────────────
+
 service cloud.firestore {
   match /databases/{database}/documents {
-    
-    // Helper function to validate basic data integrity
-    function hasValidTimestamp() {
-      return request.time != null;
+
+    // ── Identity helpers ────────────────────────────────────────────────────
+    function signedIn() {
+      return request.auth != null;
+    }
+    function linkPath() {
+      return /databases/$(database)/documents/auth_links/$(request.auth.uid);
+    }
+    function userPath(userId) {
+      return /databases/$(database)/documents/users/$(userId);
+    }
+    function myUserId() {
+      return get(linkPath()).data.userId;
+    }
+    function myUser() {
+      return get(userPath(myUserId())).data;
+    }
+    function isActiveUser() {
+      return signedIn()
+        && exists(linkPath())
+        && myUser().get('authUid', '') == request.auth.uid
+        && myUser().get('status', 'active') != 'inactive';
+    }
+    function hasRole(roles) {
+      return isActiveUser() && myUser().get('role', 'monitor') in roles;
+    }
+    function isAdmin() {
+      return hasRole(['admin']);
+    }
+    function isStaff() {
+      return hasRole(['admin', 'teacher']);
     }
 
-    // 1. Attendance Records & Period States
+    // Fields a non-admin may change on their own profile. A user may also move
+    // their own profile to a new Auth account (password change) and drop the
+    // legacy password field, but never change role, class or status.
+    function isAllowedSelfUpdate(userId) {
+      let changed = request.resource.data.diff(resource.data).affectedKeys();
+      return changed.hasOnly([
+          'id', 'name', 'username', 'phone', 'email', 'avatar',
+          'lastLogin', 'lastModified', 'updatedAt',
+          'authUid', 'authEmail', 'password'
+        ])
+        && (!changed.hasAny(['id']) || request.resource.data.id == userId)
+        && (!changed.hasAny(['password']) || !('password' in request.resource.data))
+        && (!changed.hasAny(['authUid'])
+            || getAfter(/databases/$(database)/documents/auth_links/$(request.resource.data.authUid)).data.userId == userId);
+    }
+
+    // The login name must point at the Auth email recorded on the same profile.
+    function loginNameMatchesProfile() {
+      return request.resource.data.email
+        == getAfter(userPath(request.resource.data.userId)).data.get('authEmail', '');
+    }
+
+    // ── Accounts ────────────────────────────────────────────────────────────
+    match /users/{userId} {
+      allow get: if isAdmin() || (isActiveUser() && myUserId() == userId);
+      allow list: if isAdmin();
+      allow create, delete: if isAdmin();
+      allow update: if isAdmin()
+        || (isActiveUser() && myUserId() == userId && isAllowedSelfUpdate(userId));
+    }
+
+    match /auth_links/{uid} {
+      allow get: if signedIn() && (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin();
+      // A link is only valid together with users/{userId}.authUid pointing back at it.
+      allow create: if (isAdmin() || (isActiveUser() && request.resource.data.userId == myUserId()))
+        && getAfter(userPath(request.resource.data.userId)).data.get('authUid', '') == uid;
+      allow update: if false;
+      allow delete: if isAdmin() || (isActiveUser() && resource.data.userId == myUserId());
+    }
+
+    // username → hidden Auth email. Readable one at a time before signing in
+    // (it contains no secret); never listable by non-admins.
+    match /login_names/{name} {
+      allow get: if true;
+      allow list: if isAdmin();
+      allow create: if name.matches('^[a-z0-9_]{3,30}$')
+        && (isAdmin() || (isActiveUser() && request.resource.data.userId == myUserId()))
+        && loginNameMatchesProfile();
+      allow update: if (isAdmin()
+          || (isActiveUser() && resource.data.userId == myUserId() && request.resource.data.userId == myUserId()))
+        && loginNameMatchesProfile();
+      allow delete: if isAdmin() || (isActiveUser() && resource.data.userId == myUserId());
+    }
+
+    // ── Daily attendance work (monitors, teachers, admins) ──────────────────
     match /attendance_records/{docId} {
-      allow read, write: if true;
+      allow read, write: if isActiveUser();
     }
     match /period_states/{docId} {
-      allow read, write: if true;
+      allow read, write: if isActiveUser();
     }
     match /full_day_leaves/{docId} {
-      allow read, write: if true;
+      allow read, write: if isActiveUser();
     }
-
-    // 2. Academic Structure
-    match /academic_classes/{docId} {
-      allow read, write: if true;
-    }
-    match /academic_subjects/{docId} {
-      allow read, write: if true;
-    }
-    match /academic_timetables/{docId} {
-      allow read, write: if true;
-    }
-
-    // 3. Students & Discipline
     match /students/{docId} {
-      allow read, write: if true;
+      allow read, write: if isActiveUser();
     }
+
+    // ── Discipline follow-up (teachers and admins) ──────────────────────────
     match /invitation_letters/{docId} {
-      allow read, write: if true;
+      allow read: if isActiveUser();
+      allow write: if isStaff();
     }
     match /discipline_resolutions/{docId} {
-      allow read, write: if true;
+      allow read: if isActiveUser();
+      allow write: if isStaff();
     }
 
-    // 4. System Settings & Bots
-    match /school_settings/{docId} {
-      allow read, write: if true;
+    // ── School structure (admins manage, everyone signed in reads) ──────────
+    match /academic_classes/{docId} {
+      allow read: if isActiveUser();
+      allow write: if isAdmin();
     }
+    match /academic_subjects/{docId} {
+      allow read: if isActiveUser();
+      allow write: if isAdmin();
+    }
+    match /academic_timetables/{docId} {
+      allow read: if isActiveUser();
+      allow write: if isAdmin();
+    }
+
+    // Bot tokens: needed by any signed-in device to send attendance alerts.
     match /telegram_bots/{docId} {
-      allow read, write: if true;
+      allow read: if isActiveUser();
+      allow write: if isAdmin();
     }
 
-    // 5. Backups (Sensitive Admin Archives)
+    // School name/logo and academic/discipline settings are shown on the login
+    // screen; the Telegram token document is not public.
+    match /school_settings/{docId} {
+      allow get: if docId in ['general', 'academic', 'discipline'] || isActiveUser();
+      allow list: if isActiveUser();
+      allow write: if isAdmin() || (docId == 'daily_summary_log' && isActiveUser());
+    }
+
+    // Full-database archives: admins only.
     match /monthly_backups/{docId} {
-      allow read, write: if true;
+      allow read, write: if isAdmin();
     }
 
-    // 6. Users (Contains hashed credentials)
-    match /users/{docId} {
-      allow read, write: if true;
-    }
+    // Anything not listed above is denied.
   }
 }
-

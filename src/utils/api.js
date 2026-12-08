@@ -43,7 +43,6 @@ import {
   deleteSubjectFromFirestore,
   getUsersFromFirestore,
   saveUserToFirestore,
-  deleteUserFromFirestore,
   getTimetablesFromFirestore,
   saveTimetableToFirestore,
   copyTimetableInFirestore,
@@ -82,53 +81,76 @@ import {
   matchesAssignedClass,
   normalizeClassName,
   normalizeClassKey,
-  getScopedDashboardCacheKey
+  getScopedDashboardCacheKey,
+  isSuperAdmin
 } from './accessControl.js'
+import {
+  loginWithUsername,
+  getSignedInUser,
+  recordLastLogin,
+  changeOwnPassword,
+  saveUserAccount,
+  deleteUserAccount,
+  describeAuthFailure,
+  stripSecrets,
+  signOutAuth,
+  isActiveAdmin
+} from '../services/auth'
+import { hashPassword, verifyPassword, isPasswordHash } from './password.js'
 
-const PASSWORD_SALT = 'angroka_school_salt_2026';
+export { hashPassword, verifyPassword }
 
-/**
- * Hash password with SHA-256 and salt using native Web Crypto API
- */
-export async function hashPassword(plainPassword, salt = PASSWORD_SALT) {
-  if (!plainPassword) return '';
-  if (typeof plainPassword !== 'string') plainPassword = String(plainPassword);
-  // Avoid re-hashing already hashed password
-  if (plainPassword.startsWith('sha256$')) return plainPassword;
+const SESSION_DURATION_MS = 30 * 24 * 60 * 60 * 1000;
 
+function readCachedUsers() {
   try {
-    const encoder = new TextEncoder();
-    const data = encoder.encode(plainPassword + salt);
-    const hashBuffer = await crypto.subtle.digest('SHA-256', data);
-    const hashArray = Array.from(new Uint8Array(hashBuffer));
-    const hex = hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
-    return `sha256$${hex}`;
-  } catch (err) {
-    console.error('[Crypto] Hash error, fallback:', err);
-    return plainPassword;
+    const parsed = JSON.parse(localStorage.getItem('school_users_cache') || '[]');
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (e) {
+    return [];
   }
 }
 
-/**
- * Verify password against stored hash or legacy plaintext with automatic backward compatibility
- */
-export async function verifyPassword(inputPassword, storedPassword, salt = PASSWORD_SALT) {
-  if (!inputPassword || !storedPassword) return false;
-  
-  // 1. Plaintext backward-compatibility match
-  if (storedPassword === inputPassword) return true;
-  
-  // 2. Salted SHA-256 hash match
-  if (storedPassword.startsWith('sha256$')) {
-    const computed = await hashPassword(inputPassword, salt);
-    return computed === storedPassword;
-  }
-  
-  // 3. Fallback check without prefix
-  const computed = await hashPassword(inputPassword, salt);
-  if (storedPassword === computed.replace('sha256$', '')) return true;
+function writeCachedUsers(list) {
+  try {
+    localStorage.setItem('school_users_cache', JSON.stringify(list));
+  } catch (e) {}
+}
 
-  return false;
+/**
+ * Builds the UI session from a user profile. The session only drives what the
+ * UI shows; access to data is enforced by Firebase Auth + Firestore rules.
+ */
+function buildSessionFromUser(user) {
+  const role = user.role || 'monitor';
+  let assignedClass = role === 'admin' ? 'ALL' : normalizeClassName(user.class);
+
+  // Drop a class assignment whose class was deleted by the admin
+  if (requiresAssignedClass(role) && assignedClass) {
+    try {
+      const activeClasses = JSON.parse(localStorage.getItem('school_classes_cache') || '[]');
+      if (Array.isArray(activeClasses) && activeClasses.length > 0) {
+        const exists = activeClasses.some(c =>
+          normalizeClassKey(c.name) === normalizeClassKey(assignedClass) ||
+          normalizeClassKey(c.id) === normalizeClassKey(assignedClass)
+        );
+        if (!exists) assignedClass = '';
+      }
+    } catch (e) {}
+  }
+
+  return {
+    token: `session_${user.id}_${Date.now()}`,
+    id: user.id,
+    username: user.username,
+    role,
+    className: assignedClass,
+    fullName: user.name || user.username,
+    email: user.email || '',
+    phone: user.phone || '',
+    avatar: user.avatar || null,
+    expiresAt: Date.now() + SESSION_DURATION_MS
+  };
 }
 
 function getLocalAttendanceRecords() {
@@ -395,7 +417,8 @@ export async function api(action, body = {}, token = null) {
         return { success: false, error: 'សូមបញ្ចូលឈ្មោះអ្នកប្រើប្រាស់' };
       }
 
-      // 1. Anti-Brute-Force Rate Limiting (Lock after 5 consecutive failed attempts)
+      // Friendly lockout after 5 wrong attempts on this device. Real brute-force
+      // protection is done server-side by Firebase Authentication.
       const attemptKey = `login_attempts_${usernameInput}`;
       let attempts = { count: 0, lockedUntil: null };
       try {
@@ -411,226 +434,114 @@ export async function api(action, body = {}, token = null) {
         };
       }
 
-      let usersList = [];
-      if (isFirebaseConfigured()) {
-        try {
-          const fbUsers = await getUsersFromFirestore(true);
-          if (Array.isArray(fbUsers)) {
-            usersList = fbUsers;
-            try {
-              localStorage.setItem('school_users_cache', JSON.stringify(fbUsers));
-            } catch (e) {}
-          }
-        } catch (e) {
-          console.warn('[Firebase] auth.login getUsers fallback:', e);
+      const registerFailedAttempt = () => {
+        attempts.count = (attempts.count || 0) + 1;
+        if (attempts.count >= 5) {
+          attempts.lockedUntil = Date.now() + 10 * 60 * 1000;
+          try { localStorage.setItem(attemptKey, JSON.stringify(attempts)); } catch (e) {}
+          return {
+            success: false,
+            error: 'អ្នកបានបញ្ចូលព័ត៌មានខុស ៥ ដង។ ការចូលត្រូវបានផ្អាករយៈពេល ១០ នាទី ដើម្បីសុវត្ថិភាព។'
+          };
         }
+        try { localStorage.setItem(attemptKey, JSON.stringify(attempts)); } catch (e) {}
+        return {
+          success: false,
+          error: `ឈ្មោះអ្នកប្រើប្រាស់ ឬពាក្យសម្ងាត់មិនត្រឹមត្រូវទេ។ សូមព្យាយាមម្តងទៀត (នៅសល់ ${5 - attempts.count} ដង)។`
+        };
+      };
+
+      // 1. Firebase mode: the password is checked by Firebase Authentication.
+      if (isFirebaseConfigured()) {
+        const result = await loginWithUsername(usernameInput, passwordInput);
+        if (!result.ok) {
+          if (result.reason === 'invalid-credential') return registerFailedAttempt();
+          if (result.error) console.warn('[Auth] Login failed:', result.reason, result.error);
+          return { success: false, error: describeAuthFailure(result.reason) };
+        }
+
+        try { localStorage.removeItem(attemptKey); } catch (e) {}
+        recordLastLogin(result.user.id).catch(() => {});
+        return { success: true, data: buildSessionFromUser(result.user) };
       }
 
-      if (!usersList || usersList.length === 0) {
-        try {
-          const raw = localStorage.getItem('school_users_cache');
-          if (raw) {
-            const parsed = JSON.parse(raw);
-            if (Array.isArray(parsed)) usersList = parsed;
-          }
-        } catch (e) {}
-      }
+      // 2. LocalStorage-only mode (no Firebase configured): accounts live on this device only.
+      const localUsers = readCachedUsers();
+      let foundUser = localUsers.find(u => (u.username || '').trim().toLowerCase() === usernameInput);
 
-      let foundUser = usersList && usersList.find(u => 
-        (u.username || '').trim().toLowerCase() === usernameInput
-      );
-
-      // Auto-create & persist default admin if logging in with default credentials and user does not exist yet
-      if (!foundUser && (usernameInput === 'admin' || usernameInput === 'admin_sys') && passwordInput === 'admin123') {
-        const securePass = await hashPassword('admin123');
+      if (!foundUser && localUsers.length === 0) {
+        // First run on a device without Firebase: the first sign-in creates the administrator.
         foundUser = {
           id: 'USR-ADMIN',
-          username: 'admin',
+          username: usernameInput,
           name: 'អ្នកគ្រប់គ្រងប្រព័ន្ធ',
           role: 'admin',
           class: 'ALL',
           status: 'active',
-          email: 'admin@angroka.edu.kh',
-          phone: '012 345 678',
-          password: securePass,
+          password: await hashPassword(passwordInput),
           lastLogin: 'មិនទាន់ចូលប្រើ',
           createdAt: new Date().toISOString()
         };
-        try {
-          const raw = localStorage.getItem('school_users_cache');
-          let uList = raw ? JSON.parse(raw) : [];
-          if (!uList.some(u => u.username === 'admin')) {
-            uList.unshift(foundUser);
-            localStorage.setItem('school_users_cache', JSON.stringify(uList));
-          }
-        } catch (e) {}
-        if (isFirebaseConfigured()) {
-          saveUserToFirestore(foundUser).catch(() => {});
-        }
+        writeCachedUsers([foundUser]);
       }
 
-      // Session Duration: 30 days (1 month) for convenient access for class monitors & admins
-      const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
+      if (!foundUser) return registerFailedAttempt();
+      if (foundUser.status === 'inactive') {
+        return { success: false, error: describeAuthFailure('inactive') };
+      }
+      if (!(await verifyPassword(passwordInput, foundUser.password))) return registerFailedAttempt();
 
-      if (foundUser) {
-        if (foundUser.status === 'inactive') {
-          return {
-            success: false,
-            error: 'គណនីនេះត្រូវបានផ្អាកដំណើរការ (Inactive)។ សូមទាក់ទងអ្នកគ្រប់គ្រង។'
-          };
-        }
+      try { localStorage.removeItem(attemptKey); } catch (e) {}
 
-        const isMatch = await verifyPassword(passwordInput, foundUser.password);
-        if (!isMatch) {
-          // Increment failed attempt counter
-          attempts.count = (attempts.count || 0) + 1;
-          if (attempts.count >= 5) {
-            attempts.lockedUntil = Date.now() + 10 * 60 * 1000; // 10 minutes lockout
-            try {
-              localStorage.setItem(attemptKey, JSON.stringify(attempts));
-            } catch (e) {}
-            return {
-              success: false,
-              error: 'អ្នកបានបញ្ចូលពាក្យសម្ងាត់ខុស ៥ ដង។ គណនីនេះត្រូវបានចាក់សោរយៈពេល ១០ នាទី ដើម្បីសុវត្ថិភាព។'
-            };
-          } else {
-            try {
-              localStorage.setItem(attemptKey, JSON.stringify(attempts));
-            } catch (e) {}
-            const remaining = 5 - attempts.count;
-            return {
-              success: false,
-              error: `ពាក្យសម្ងាត់មិនត្រឹមត្រូវទេ។ សូមព្យាយាមម្តងទៀត (នៅសល់ ${remaining} ដង)។`
-            };
-          }
-        }
-
-        // Login Succeeded: Reset failed login attempt counter
-        try {
-          localStorage.removeItem(attemptKey);
-        } catch (e) {}
-
-        // Automatic security migration: If stored password was plaintext, securely hash it now
-        if (foundUser.password && !foundUser.password.startsWith('sha256$')) {
-          const secureHash = await hashPassword(passwordInput);
-          foundUser.password = secureHash;
-          if (isFirebaseConfigured()) {
-            saveUserToFirestore(foundUser).catch(e => console.warn('Auto-migrate password failed:', e));
-          }
-          try {
-            const raw = localStorage.getItem('school_users_cache');
-            if (raw) {
-              const list = JSON.parse(raw);
-              const idx = list.findIndex(item => item.id === foundUser.id);
-              if (idx >= 0) {
-                list[idx].password = secureHash;
-                localStorage.setItem('school_users_cache', JSON.stringify(list));
-              }
-            }
-          } catch (e) {}
-        }
-
-        // Validate assigned class for role-scoped users (monitor & teacher) against active classes
-        let assignedClass = normalizeClassName(foundUser.class);
-        if (requiresAssignedClass(foundUser.role) && assignedClass) {
-          try {
-            const rawCls = localStorage.getItem('school_classes_cache');
-            if (rawCls) {
-              const activeCls = JSON.parse(rawCls);
-              if (Array.isArray(activeCls) && activeCls.length > 0) {
-                const classExists = activeCls.some(
-                  c => normalizeClassKey(c.name) === normalizeClassKey(assignedClass) || normalizeClassKey(c.id) === normalizeClassKey(assignedClass)
-                );
-                if (!classExists) {
-                  // Class was deleted by admin! Unlink user from deleted class
-                  foundUser.class = '-';
-                  assignedClass = '';
-                  if (isFirebaseConfigured()) {
-                    saveUserToFirestore(foundUser).catch(() => {});
-                  }
-                  try {
-                    const rawUsers = localStorage.getItem('school_users_cache');
-                    if (rawUsers) {
-                      const uList = JSON.parse(rawUsers);
-                      const uIdx = uList.findIndex(u => u.id === foundUser.id);
-                      if (uIdx >= 0) {
-                        uList[uIdx].class = '-';
-                        localStorage.setItem('school_users_cache', JSON.stringify(uList));
-                      }
-                    }
-                  } catch (e) {}
-                }
-              }
-            }
-          } catch (e) {}
-        }
-
-        const todayStr = new Date().toISOString().slice(0, 10);
-        if (isFirebaseConfigured()) {
-          saveUserToFirestore({ ...foundUser, lastLogin: todayStr }).catch(() => {});
-        }
-
-        return {
-          success: true,
-          data: {
-            token: `token_${foundUser.id}_${Date.now()}`,
-            id: foundUser.id,
-            username: foundUser.username,
-            role: foundUser.role || 'monitor',
-            className: foundUser.role === 'admin' ? 'ALL' : assignedClass,
-            fullName: foundUser.name || foundUser.username,
-            email: foundUser.email || '',
-            phone: foundUser.phone || '',
-            avatar: foundUser.avatar || null,
-            expiresAt: Date.now() + THIRTY_DAYS_MS
-          }
-        };
+      // Upgrade a plaintext local password to a hash
+      if (foundUser.password && !isPasswordHash(foundUser.password)) {
+        foundUser.password = await hashPassword(passwordInput);
+        writeCachedUsers(localUsers.map(u => (u.id === foundUser.id ? foundUser : u)));
       }
 
-      // Default initial admin setup ONLY if database has no users at all
-      const hasAnyUsers = Array.isArray(usersList) && usersList.length > 0;
-      if (!hasAnyUsers && (usernameInput === 'admin' || usernameInput === 'admin_sys') && passwordInput === 'admin123') {
-        try {
-          localStorage.removeItem(attemptKey);
-        } catch (e) {}
-        return {
-          success: true,
-          data: {
-            token: `token_admin_${Date.now()}`,
-            id: 'USR-ADMIN',
-            username: 'admin',
-            role: 'admin',
-            className: 'ALL',
-            fullName: 'អ្នកគ្រប់គ្រងប្រព័ន្ធ',
-            email: 'admin@angroka.edu.kh',
-            phone: '012 345 678',
-            avatar: null,
-            expiresAt: Date.now() + THIRTY_DAYS_MS
-          }
-        };
-      }
+      return { success: true, data: buildSessionFromUser(foundUser) };
+    }
 
-      // Invalid username attempt: count attempts to prevent brute force
-      attempts.count = (attempts.count || 0) + 1;
-      if (attempts.count >= 5) {
-        attempts.lockedUntil = Date.now() + 10 * 60 * 1000;
-        try {
-          localStorage.setItem(attemptKey, JSON.stringify(attempts));
-        } catch (e) {}
-        return {
-          success: false,
-          error: 'អ្នកបានបញ្ចូលព័ត៌មានខុស ៥ ដង។ ការចូលត្រូវបានផ្អាករយៈពេល ១០ នាទី ដើម្បីសុវត្ថិភាព។'
-        };
-      } else {
-        try {
-          localStorage.setItem(attemptKey, JSON.stringify(attempts));
-        } catch (e) {}
+    case 'auth.refreshSession': {
+      // Re-reads the signed-in user's profile so role, class and status changes made by an admin apply.
+      if (!isFirebaseConfigured()) {
+        const current = loadSession();
+        return current ? { success: true, data: current } : { success: false, revoked: true };
       }
-
+      const res = await getSignedInUser();
+      if (res.ok) return { success: true, data: buildSessionFromUser(res.user) };
       return {
         success: false,
-        error: 'ឈ្មោះអ្នកប្រើប្រាស់ ឬពាក្យសម្ងាត់មិនត្រឹមត្រូវទេ (គណនីនេះមិនមានក្នុងប្រព័ន្ធ ឬត្រូវបានលុប)'
+        revoked: res.reason !== 'network',
+        error: describeAuthFailure(res.reason)
       };
+    }
+
+    case 'auth.changePassword': {
+      const currentPassword = body.currentPassword || '';
+      const newPassword = body.newPassword || '';
+
+      if (isFirebaseConfigured()) {
+        try {
+          await changeOwnPassword(currentPassword, newPassword);
+          return { success: true, message: 'បានប្តូរពាក្យសម្ងាត់ជោគជ័យ!' };
+        } catch (err) {
+          return { success: false, error: describeAuthFailure(err) };
+        }
+      }
+
+      if (newPassword.length < 6) {
+        return { success: false, error: describeAuthFailure('weak-password') };
+      }
+      const actor = loadSession();
+      const list = readCachedUsers();
+      const user = list.find(u => u.id === actor?.id);
+      if (!user || !(await verifyPassword(currentPassword, user.password))) {
+        return { success: false, error: describeAuthFailure('wrong-current-password') };
+      }
+      user.password = await hashPassword(newPassword);
+      writeCachedUsers(list);
+      return { success: true, message: 'បានប្តូរពាក្យសម្ងាត់ជោគជ័យ!' };
     }
 
     case 'schedule.current': {
@@ -2089,7 +2000,9 @@ export async function api(action, body = {}, token = null) {
               u.class = '-';
               usersChanged = true;
               if (isFirebaseConfigured()) {
-                saveUserToFirestore(u).catch(() => {});
+                // Write only the class: re-saving the whole cached record could
+                // restore a stale Auth link and lock the user out.
+                saveUserToFirestore({ id: u.id, class: '-' }).catch(() => {});
               }
             }
           });
@@ -2196,106 +2109,100 @@ export async function api(action, body = {}, token = null) {
     }
 
     case 'users.getAll': {
-      let usersList = [];
       if (isFirebaseConfigured()) {
+        // Only admins can list accounts; everyone else gets just their own profile.
+        if (!isSuperAdmin(loadSession())) {
+          const self = await getSignedInUser();
+          return { success: true, data: self.ok ? [self.user] : [] };
+        }
+
+        let usersList = [];
         try {
-          const fbUsers = await getUsersFromFirestore();
+          const fbUsers = await getUsersFromFirestore(Boolean(body?.force));
           if (Array.isArray(fbUsers)) usersList = fbUsers;
         } catch (e) {
           console.warn('[Firebase] getUsers fallback:', e);
         }
+        if (usersList.length === 0) usersList = readCachedUsers();
+
+        usersList = usersList.map(stripSecrets);
+        writeCachedUsers(usersList);
+        return { success: true, data: usersList };
       }
 
-      if (usersList.length === 0) {
-        try {
-          const raw = localStorage.getItem('school_users_cache');
-          if (raw) {
-            const parsed = JSON.parse(raw);
-            if (Array.isArray(parsed)) usersList = parsed;
-          }
-        } catch (e) {}
-      }
-
-      const hasAdmin = usersList.some(u => u.role === 'admin' || u.username === 'admin');
-      if (!hasAdmin) {
-        const defaultAdmin = {
-          id: 'USR-ADMIN',
-          username: 'admin',
-          name: 'អ្នកគ្រប់គ្រងប្រព័ន្ធ',
-          role: 'admin',
-          class: 'ALL',
-          status: 'active',
-          email: 'admin@angroka.edu.kh',
-          phone: '012 345 678',
-          password: 'admin123',
-          lastLogin: 'មិនទាន់ចូលប្រើ'
-        };
-        usersList.unshift(defaultAdmin);
-        if (isFirebaseConfigured()) {
-          saveUserToFirestore(defaultAdmin).catch(() => {});
-        }
-      }
-
-      try {
-        localStorage.setItem('school_users_cache', JSON.stringify(usersList));
-      } catch (e) {}
-
-      return { success: true, data: usersList };
+      return { success: true, data: readCachedUsers().map(stripSecrets) };
     }
 
     case 'users.save': {
-      let u = { ...(body.user || {}) };
-      // Securely hash password with SHA-256 before storing to Firestore & Cache
-      if (u.password && typeof u.password === 'string' && !u.password.startsWith('sha256$')) {
-        u.password = await hashPassword(u.password);
-      }
-      if (isFirebaseConfigured() && u) {
+      const input = { ...(body.user || {}) };
+      // A password field holding an old stored hash means "unchanged".
+      const rawPassword = typeof input.password === 'string' ? input.password : '';
+      const newPassword = rawPassword && !isPasswordHash(rawPassword) ? rawPassword : '';
+      delete input.password;
+
+      if (isFirebaseConfigured()) {
+        const actor = loadSession();
         try {
-          await saveUserToFirestore(u);
-        } catch (e) {
-          console.warn('[Firebase] saveUser failed:', e);
+          const saved = await saveUserAccount({
+            user: input,
+            newPassword,
+            actorIsAdmin: isSuperAdmin(actor),
+            actorUserId: actor?.id || ''
+          });
+          const list = readCachedUsers();
+          const index = list.findIndex(item => item.id === saved.id);
+          if (index >= 0) list[index] = { ...list[index], ...saved };
+          else list.unshift(saved);
+          writeCachedUsers(list.map(stripSecrets));
+          return { success: true, data: saved, message: 'រក្សាទុកព័ត៌មានអ្នកប្រើប្រាស់ដោយជោគជ័យ' };
+        } catch (err) {
+          console.warn('[Auth] users.save failed:', err);
+          return { success: false, error: describeAuthFailure(err) };
         }
       }
 
-      try {
-        const raw = localStorage.getItem('school_users_cache');
-        let list = raw ? JSON.parse(raw) : [];
-        const index = list.findIndex(item => item.id === u.id);
-        if (index >= 0) list[index] = { ...list[index], ...u };
-        else list.unshift(u);
-        localStorage.setItem('school_users_cache', JSON.stringify(list));
-      } catch (e) {}
-
-      return { success: true, data: u, message: 'រក្សាទុកព័ត៌មានអ្នកប្រើប្រាស់ដោយជោគជ័យ' };
+      // LocalStorage-only mode
+      if (newPassword) input.password = await hashPassword(newPassword);
+      const list = readCachedUsers();
+      const index = list.findIndex(item => item.id === input.id);
+      if (index >= 0 && isActiveAdmin(list[index]) && !isActiveAdmin({ ...list[index], ...input })
+        && !list.some(item => item.id !== input.id && isActiveAdmin(item))) {
+        return { success: false, error: describeAuthFailure('last-admin') };
+      }
+      if (index >= 0) list[index] = { ...list[index], ...input };
+      else list.unshift(input);
+      writeCachedUsers(list);
+      return { success: true, data: stripSecrets(input), message: 'រក្សាទុកព័ត៌មានអ្នកប្រើប្រាស់ដោយជោគជ័យ' };
     }
 
     case 'users.delete': {
       const { userId } = body;
+      if (userId && userId === loadSession()?.id) {
+        return { success: false, error: describeAuthFailure('self-delete') };
+      }
+      if (!isFirebaseConfigured()) {
+        const cached = readCachedUsers();
+        const target = cached.find(item => item.id === userId);
+        if (isActiveAdmin(target) && !cached.some(item => item.id !== userId && isActiveAdmin(item))) {
+          return { success: false, error: describeAuthFailure('last-admin') };
+        }
+      }
       if (isFirebaseConfigured() && userId) {
         try {
-          await deleteUserFromFirestore(userId);
+          await deleteUserAccount(userId);
         } catch (e) {
           console.warn('[Firebase] deleteUser failed:', e);
+          return { success: false, error: describeAuthFailure(e) };
         }
       }
 
-      try {
-        const raw = localStorage.getItem('school_users_cache');
-        if (raw) {
-          const list = JSON.parse(raw);
-          const filtered = list.filter(item => item.id !== userId);
-          localStorage.setItem('school_users_cache', JSON.stringify(filtered));
-        }
-      } catch (e) {}
+      writeCachedUsers(readCachedUsers().filter(item => item.id !== userId));
 
       // Invalidate session if current logged in user was deleted
       try {
-        const rawSession = localStorage.getItem('att_session');
-        if (rawSession) {
-          const activeSess = JSON.parse(rawSession);
-          if (activeSess?.id === userId || activeSess?.token?.includes(userId)) {
-            clearSession();
-          }
+        const activeSess = loadSession();
+        if (activeSess?.id === userId) {
+          clearSession();
         }
       } catch (e) {}
 
@@ -2911,6 +2818,8 @@ export function loadSession() {
 
 export function clearSession() {
   localStorage.removeItem('att_session');
+  // Also end the Firebase Auth sign-in, otherwise the device stays authorised.
+  signOutAuth().catch(() => {});
 }
 
 export function getCachedSchoolSettings() {

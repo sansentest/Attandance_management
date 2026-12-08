@@ -5,7 +5,7 @@ import {
   RefreshCw, Loader2, Image as ImageIcon, FileCheck, HardDrive, 
   ArrowRight, X, AlertCircle, Trash2, Clock, Check, GraduationCap
 } from 'lucide-react'
-import { api, verifyPassword } from '../../../utils/api'
+import { api } from '../../../utils/api'
 
 export default function AdminSettings({ initialTab = 'school' }) {
   const [activeTab, setActiveTab] = useState(initialTab)
@@ -162,6 +162,10 @@ export default function AdminSettings({ initialTab = 'school' }) {
   // Password Change Handler
   const handlePasswordChange = async (e) => {
     e.preventDefault()
+    if (!security.currentPassword) {
+      showToast('សូមបញ្ចូលពាក្យសម្ងាត់បច្ចុប្បន្ន', 'error')
+      return
+    }
     if (!security.newPassword || security.newPassword.length < 6) {
       showToast('ពាក្យសម្ងាត់ថ្មីត្រូវមានយ៉ាងតិច ៦ តួអក្សរ', 'error')
       return
@@ -173,26 +177,14 @@ export default function AdminSettings({ initialTab = 'school' }) {
 
     setPasswordUpdating(true)
     try {
-      // Find current user in users list or session
-      const rawSession = localStorage.getItem('att_session')
-      const session = rawSession ? JSON.parse(rawSession) : null
-      const username = session?.username || session?.user?.username || 'admin'
-
-      // Update in user list
-      const resUsers = await api('users.getAll')
-      if (resUsers?.success && Array.isArray(resUsers.data)) {
-        const user = resUsers.data.find(u => u.username?.toLowerCase() === username?.toLowerCase())
-        if (user) {
-          if (security.currentPassword) {
-            const isMatch = await verifyPassword(security.currentPassword, user.password)
-            if (!isMatch) {
-              showToast('ពាក្យសម្ងាត់បច្ចុប្បន្នមិនត្រឹមត្រូវទេ', 'error')
-              setPasswordUpdating(false)
-              return
-            }
-          }
-          await api('users.save', { user: { ...user, password: security.newPassword } })
-        }
+      // The current password is verified by Firebase Authentication
+      const res = await api('auth.changePassword', {
+        currentPassword: security.currentPassword,
+        newPassword: security.newPassword
+      })
+      if (!res?.success) {
+        showToast(res?.error || 'មិនអាចប្តូរពាក្យសម្ងាត់បានទេ', 'error')
+        return
       }
 
       setSecurity({ currentPassword: '', newPassword: '', confirmPassword: '' })

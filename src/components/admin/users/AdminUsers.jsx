@@ -166,22 +166,28 @@ export default function AdminUsers() {
   }
 
   const handleAddUserSave = async (newUser) => {
+    // Never reuse an existing ID: saving onto it would overwrite that person's account
+    const usedIds = new Set(users.map(u => u.id))
+    let seq = users.length + 1
+    while (usedIds.has(`USR-${String(seq).padStart(3, '0')}`)) seq++
     const userWithId = {
-      id: `USR-${String(users.length + 1).padStart(3, '0')}`,
+      id: `USR-${String(seq).padStart(3, '0')}`,
       lastLogin: 'មិនទាន់ចូលប្រើ',
       ...newUser
     }
     try {
       const res = await api('users.save', { user: userWithId })
       if (res?.success) {
-        setUsers(prev => [userWithId, ...prev])
+        const { password: _password, ...savedUser } = res.data || userWithId
+        setUsers(prev => [savedUser, ...prev])
         showToast(`បានបន្ថែមអ្នកប្រើប្រាស់ "${userWithId.name}" ដោយជោគជ័យ`)
       } else {
-        showToast('មានបញ្ហាក្នុងការបន្ថែមអ្នកប្រើប្រាស់')
+        throw new Error(res?.error || 'មានបញ្ហាក្នុងការបន្ថែមអ្នកប្រើប្រាស់')
       }
     } catch (e) {
       console.error('Add user error:', e)
-      showToast('មានបញ្ហាក្នុងការបន្ថែមអ្នកប្រើប្រាស់')
+      showToast(e?.message || 'មានបញ្ហាក្នុងការបន្ថែមអ្នកប្រើប្រាស់')
+      throw e
     }
   }
 
@@ -189,28 +195,43 @@ export default function AdminUsers() {
     try {
       const res = await api('users.save', { user: updatedUser })
       if (res?.success) {
-        setUsers(prev => prev.map(u => u.id === updatedUser.id ? { ...u, ...updatedUser } : u))
+        const { password: _password, ...savedUser } = res.data || updatedUser
+        setUsers(prev => prev.map(u => u.id === updatedUser.id ? { ...u, ...savedUser } : u))
         showToast(`បានកែសម្រួលគណនី "${updatedUser.name}" ដោយជោគជ័យ`)
       } else {
-        showToast('មានបញ្ហាក្នុងការកែប្រែគណនី')
+        throw new Error(res?.error || 'មានបញ្ហាក្នុងការកែប្រែគណនី')
       }
     } catch (e) {
       console.error('Edit user error:', e)
-      showToast('មានបញ្ហាក្នុងការកែប្រែគណនី')
+      showToast(e?.message || 'មានបញ្ហាក្នុងការកែប្រែគណនី')
+      throw e
     }
   }
 
   const handleImportSuccess = async (importedUsers) => {
     try {
+      const saved = []
+      const failed = []
       for (const u of importedUsers) {
-        await api('users.save', { user: u })
+        const res = await api('users.save', { user: u })
+        if (res?.success) {
+          const { password: _password, ...savedUser } = res.data || u
+          saved.push(savedUser)
+        } else {
+          failed.push(`${u.username}: ${res?.error || 'error'}`)
+        }
       }
       setUsers(prev => {
-        const importedUsernames = new Set(importedUsers.map(u => (u.username || '').toLowerCase().trim()))
+        const importedUsernames = new Set(saved.map(u => (u.username || '').toLowerCase().trim()))
         const remaining = prev.filter(u => !importedUsernames.has((u.username || '').toLowerCase().trim()))
-        return [...importedUsers, ...remaining]
+        return [...saved, ...remaining]
       })
-      showToast(`បាននាំចូលអ្នកប្រើប្រាស់/ប្រធានថ្នាក់ (${importedUsers.length} នាក់) ដោយជោគជ័យ!`)
+      if (failed.length > 0) {
+        console.warn('Import failures:', failed)
+        showToast(`បាននាំចូល ${saved.length} នាក់ / បរាជ័យ ${failed.length} នាក់ (${failed[0]})`)
+        return
+      }
+      showToast(`បាននាំចូលអ្នកប្រើប្រាស់/ប្រធានថ្នាក់ (${saved.length} នាក់) ដោយជោគជ័យ!`)
     } catch (err) {
       console.error('Import save error:', err)
       showToast('មានបញ្ហាក្នុងការរក្សាទុកទិន្នន័យនាំចូល')
@@ -226,7 +247,7 @@ export default function AdminUsers() {
         setUsers(prev => prev.filter(u => u.id !== targetUser.id))
         showToast(`បានលុបគណនី "${targetUser.name}"`)
       } else {
-        showToast('មិនអាចលុបគណនីបានទេ')
+        showToast(res?.error || 'មិនអាចលុបគណនីបានទេ')
       }
     } catch (e) {
       console.error('Delete user error:', e)
@@ -532,6 +553,14 @@ export default function AdminUsers() {
                       <div className="flex flex-col">
                         <span className="text-[14px] font-bold text-slate-800 group-hover:text-indigo-600 transition-colors">{user.name}</span>
                         <span className="text-[12px] font-medium text-slate-400">@{user.username}</span>
+                        {!user.authUid && (
+                          <span
+                            className="mt-1 inline-flex w-fit items-center px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200/70 font-bold text-[10px]"
+                            title="គណនីនេះមិនទាន់ចូលប្រព័ន្ធក្រោយការធ្វើបច្ចុប្បន្នភាពសុវត្ថិភាពទេ។ ឱ្យគាត់ចូលម្តង ឬកំណត់ពាក្យសម្ងាត់ថ្មីឱ្យគាត់។"
+                          >
+                            មិនទាន់ធ្វើបច្ចុប្បន្នភាពសុវត្ថិភាព
+                          </span>
+                        )}
                       </div>
                     </div>
                   </td>

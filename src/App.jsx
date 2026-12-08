@@ -8,99 +8,111 @@ import InstallAppBanner from './components/common/InstallAppBanner'
 import AppUpdateBanner from './components/common/AppUpdateBanner'
 import ErrorBoundary from './components/common/ErrorBoundary'
 import { loadSession, saveSession, clearSession, api } from './utils/api'
-import { canAccessAdminPanel, normalizeClassName } from './utils/accessControl'
+import { canAccessAdminPanel } from './utils/accessControl'
+import { isFirebaseConfigured } from './services/firebase'
+import { waitForAuthUser } from './services/auth'
 import { startDailySummaryScheduler } from './services/dailySummaryScheduler'
 import { startMonthlyBackupScheduler } from './services/monthlyBackupScheduler'
 import { syncOfflineAttendanceQueue } from './utils/offlineSync'
-import { Home, ListChecks, LogOut, X } from 'lucide-react'
+import { Home, ListChecks, LogOut, X, Loader2 } from 'lucide-react'
 
 export default function App() {
   const [session, setSession] = useState(null)
   const [activeTab, setActiveTab] = useState('attendance')
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false)
 
+  // Firebase restores its saved sign-in asynchronously; wait for it before
+  // rendering, so no screen reads Firestore while still signed out.
+  const [authChecked, setAuthChecked] = useState(() => !isFirebaseConfigured())
+
   // Check for existing session and initialize background services
   useEffect(() => {
-    const existingSession = loadSession()
-    if (existingSession) {
-      if (existingSession.role !== 'admin') {
-        api('users.getAll').then(res => {
-          if (res?.success && Array.isArray(res.data)) {
-            const validUser = res.data.find(u => 
-              (u.username || '').toLowerCase() === (existingSession.username || '').toLowerCase() &&
-              u.status === 'active'
-            )
-            if (!validUser) {
-              // The user was deleted or deactivated in Admin! Clear session immediately!
-              clearSession()
-              setSession(null)
-            } else {
-              const updatedSession = {
-                ...existingSession,
-                id: validUser.id,
-                fullName: validUser.name || validUser.username,
-                className: validUser.role === 'admin' ? 'ALL' : normalizeClassName(validUser.class),
-                role: validUser.role || 'monitor',
-                email: validUser.email || existingSession.email || '',
-                phone: validUser.phone || existingSession.phone || '',
-                avatar: validUser.avatar || existingSession.avatar || null
-              }
-              saveSession(updatedSession)
-              setSession(updatedSession)
-            }
-          }
-        }).catch(() => {})
-      } else {
-        // Also sync admin user session from database if updated
-        api('users.getAll').then(res => {
-          if (res?.success && Array.isArray(res.data)) {
-            const adminUser = res.data.find(u => 
-              (u.username || '').toLowerCase() === (existingSession.username || '').toLowerCase() ||
-              u.id === existingSession.id
-            )
-            if (adminUser) {
-              if (adminUser.status !== 'active') {
-                clearSession()
-                setSession(null)
-                return
-              }
-              const nextRole = adminUser.role || 'admin'
-              const updatedSession = {
-                ...existingSession,
-                id: adminUser.id,
-                fullName: adminUser.name || existingSession.fullName || existingSession.username,
-                className: nextRole === 'admin' ? 'ALL' : normalizeClassName(adminUser.class),
-                email: adminUser.email || existingSession.email || '',
-                phone: adminUser.phone || existingSession.phone || '',
-                avatar: adminUser.avatar || existingSession.avatar || null,
-                role: nextRole
-              }
-              saveSession(updatedSession)
-              setSession(updatedSession)
-            }
-          }
-        }).catch(() => {})
+    let cancelled = false
+    let stopScheduler = () => {}
+    let stopMonthlyBackup = () => {}
+
+    const startBackgroundServices = () => {
+      if (cancelled) return
+      // 1. Background 5:00 PM Daily Summary scheduler for Telegram + monthly backup
+      stopScheduler = startDailySummaryScheduler()
+      stopMonthlyBackup = startMonthlyBackupScheduler()
+      // 2. Sync once on app launch if online and signed in
+      if (typeof navigator !== 'undefined' && navigator.onLine && loadSession()) {
+        syncOfflineAttendanceQueue(api)
       }
-      setSession(existingSession)
-      setActiveTab('attendance')
     }
 
-    // 1. Start background 5:00 PM Daily Summary scheduler for Telegram
-    const stopScheduler = startDailySummaryScheduler()
-    const stopMonthlyBackup = startMonthlyBackupScheduler()
+    const applyFreshSession = (fresh) => {
+      saveSession(fresh)
+      setSession(fresh)
+    }
 
-    // 2. Setup online listener for automatic offline queue synchronization
+    const boot = async () => {
+      const existingSession = loadSession()
+
+      if (!isFirebaseConfigured()) {
+        if (existingSession) {
+          setSession(existingSession)
+          setActiveTab('attendance')
+        }
+        startBackgroundServices()
+        return
+      }
+
+      const firebaseUser = await waitForAuthUser().catch(() => null)
+      if (cancelled) return
+
+      if (!firebaseUser) {
+        // No Firebase sign-in on this device (e.g. a session from before the
+        // security update): the user must sign in again.
+        if (existingSession) clearSession()
+        setSession(null)
+        setAuthChecked(true)
+        startBackgroundServices()
+        return
+      }
+
+      if (existingSession) {
+        // Show the app right away (also works offline), then refresh role/class/status.
+        setSession(existingSession)
+        setActiveTab('attendance')
+        setAuthChecked(true)
+        startBackgroundServices()
+        const res = await api('auth.refreshSession').catch(() => null)
+        if (cancelled || !res) return
+        if (res.success) {
+          applyFreshSession({ ...existingSession, ...res.data, token: existingSession.token })
+        } else if (res.revoked) {
+          // Deleted, deactivated, or password reset by an admin
+          clearSession()
+          setSession(null)
+        }
+        return
+      }
+
+      // Signed in with Firebase but no local session (e.g. storage was cleared)
+      const res = await api('auth.refreshSession').catch(() => null)
+      if (cancelled) return
+      if (res?.success) {
+        applyFreshSession(res.data)
+        setActiveTab('attendance')
+      } else {
+        clearSession()
+      }
+      setAuthChecked(true)
+      startBackgroundServices()
+    }
+
+    boot()
+
+    // Setup online listener for automatic offline queue synchronization
     const handleOnline = () => {
-      syncOfflineAttendanceQueue(api)
+      if (loadSession()) syncOfflineAttendanceQueue(api)
     }
     window.addEventListener('online', handleOnline)
 
-    // Sync once on app launch if online
-    if (typeof navigator !== 'undefined' && navigator.onLine) {
-      syncOfflineAttendanceQueue(api)
-    }
-
     return () => {
+      cancelled = true
       stopScheduler()
       stopMonthlyBackup()
       window.removeEventListener('online', handleOnline)
@@ -110,6 +122,10 @@ export default function App() {
   const handleLogin = (sessionData) => {
     setSession(sessionData)
     setActiveTab('attendance')
+    // Upload anything recorded offline while signed out
+    if (typeof navigator !== 'undefined' && navigator.onLine) {
+      syncOfflineAttendanceQueue(api)
+    }
   }
 
   const handleLogout = () => {
@@ -120,6 +136,14 @@ export default function App() {
     clearSession()
     setSession(null)
     setShowLogoutConfirm(false)
+  }
+
+  if (!authChecked) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-slate-50">
+        <Loader2 size={32} className="animate-spin text-indigo-500" />
+      </div>
+    )
   }
 
   if (!session) {

@@ -72,7 +72,7 @@ export default function EditUserModal({ isOpen, onClose, onSave, classOptions, u
       }, 700);
     } catch (e) {
       console.error(e);
-      setFormError('មានបញ្ហាក្នុងការកែប្រែគណនី សូមព្យាយាមម្តងទៀត។');
+      setFormError(e?.message || 'មានបញ្ហាក្នុងការកែប្រែគណនី សូមព្យាយាមម្តងទៀត។');
     } finally {
       setIsSaving(false);
     }

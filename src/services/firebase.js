@@ -2046,56 +2046,37 @@ export async function deleteSubjectFromFirestore(subjectId) {
 // ─────────────────────────────────────────────
 // Users & Permissions Management Functions
 // ─────────────────────────────────────────────
-export const DEFAULT_USERS = [
-  {
-    id: 'USR-ADMIN',
-    username: 'ark_admin',
-    name: 'អ្នកគ្រប់គ្រងប្រព័ន្ធ',
-    role: 'admin',
-    class: 'ALL',
-    status: 'active',
-    email: 'admin@angroka.edu.kh',
-    phone: '012 345 678',
-    password: 'attendace_ark_56789$',
-    lastLogin: 'មិនទាន់ចូលប្រើ'
-  }
-];
+// Never let password data leave this module (it would end up in localStorage caches and backups).
+function withoutPassword(user) {
+  if (!user || typeof user !== 'object') return user;
+  const { password: _password, ...rest } = user;
+  return rest;
+}
 
+/**
+ * Lists user profiles (admin only once the Firestore rules are locked).
+ * No default account is ever created here: accounts are created by an admin.
+ */
 export async function getUsersFromFirestore(force = false) {
   if (!force && _memoryCache.users.data && (Date.now() - _memoryCache.users.time < MEMORY_CACHE_TTL_MS)) {
     return _memoryCache.users.data;
   }
-  if (!db) return DEFAULT_USERS;
+  if (!db) return [];
   try {
     const q = query(collection(db, COL_USERS));
     const snap = await getDocs(q);
 
-    if (snap.empty) {
-      const initialAdmin = { ...DEFAULT_USERS[0], updatedAt: serverTimestamp() };
-      saveUserToFirestore(initialAdmin).catch(() => { });
-      _memoryCache.users.data = [initialAdmin];
-      _memoryCache.users.time = Date.now();
-      return [initialAdmin];
-    }
-
     const users = [];
     snap.forEach(d => {
-      users.push({ id: d.id, ...d.data() });
+      users.push(withoutPassword({ ...d.data(), id: d.id }));
     });
-
-    const hasAdmin = users.some(u => u.role === 'admin' || u.username === 'admin');
-    if (!hasAdmin) {
-      const initialAdmin = { ...DEFAULT_USERS[0], updatedAt: serverTimestamp() };
-      saveUserToFirestore(initialAdmin).catch(() => { });
-      users.unshift(initialAdmin);
-    }
 
     _memoryCache.users.data = users;
     _memoryCache.users.time = Date.now();
     return users;
   } catch (err) {
     console.error('[Firebase] getUsers error:', err);
-    return _memoryCache.users.data || DEFAULT_USERS;
+    return _memoryCache.users.data || [];
   }
 }
 
@@ -2646,7 +2627,7 @@ export async function exportCompleteDatabaseBackup() {
       getUsersFromFirestore()
     ]);
 
-    // Include full user accounts for complete school restoration
+    // User profiles only: passwords live in Firebase Authentication and are never exported
     const userRecords = (users || []).map(u => ({
       id: u.id,
       username: u.username,
@@ -2654,8 +2635,7 @@ export async function exportCompleteDatabaseBackup() {
       role: u.role,
       status: u.status,
       assignedClass: u.assignedClass || null,
-      phone: u.phone || '',
-      password: u.password || ''
+      phone: u.phone || ''
     }));
 
     const backupPayload = {
@@ -2772,9 +2752,11 @@ export async function restoreCompleteDatabaseBackup(backupPayload) {
         await saveSchoolSettingsToFirestore(data.settings);
       }
 
-      // 9. Restore User Accounts
+      // 9. Restore User Profiles (never credentials: old backups may still carry a
+      // password field, and the live Firebase Auth link must not be overwritten)
       if (data.users && Array.isArray(data.users)) {
-        await commitInBatches(data.users, COL_USERS, u => u.id || u.username);
+        const safeUsers = data.users.map(({ password: _p, authUid: _u, authEmail: _e, ...rest }) => rest);
+        await commitInBatches(safeUsers, COL_USERS, u => u.id || u.username);
       }
     } catch (err) {
       console.error('[Firebase] Firestore batch restore error:', err);
@@ -2793,7 +2775,9 @@ export async function restoreCompleteDatabaseBackup(backupPayload) {
     if (data.timetables) localStorage.setItem('school_timetable_cache', JSON.stringify(data.timetables));
     if (data.telegramBots) localStorage.setItem('school_telegram_bots_cache', JSON.stringify(data.telegramBots));
     if (data.settings) localStorage.setItem('school_settings_cache', JSON.stringify(data.settings));
-    if (data.users) localStorage.setItem('school_users_cache', JSON.stringify(data.users));
+    if (data.users) {
+      localStorage.setItem('school_users_cache', JSON.stringify(data.users.map(({ password: _p, ...rest }) => rest)));
+    }
   } catch (e) {
     console.warn('[Cache] LocalStorage cache update error:', e);
   }
@@ -3083,43 +3067,29 @@ export async function wipeAllDatabaseDataFromFirestore() {
         await setDoc(telSetDoc, { globalTokens: [], updatedAt: serverTimestamp() }, { merge: true });
       } catch (e) { }
 
-      // Clean non-admin users in users collection
+      // Delete non-admin users together with their login names and Auth links.
+      // Admin accounts are kept so the administrator can still sign in.
       const uSnap = await getDocs(query(collection(db, COL_USERS)));
-      let hasAdminInDb = false;
-      if (!uSnap.empty) {
-        const b = writeBatch(db);
-        let hasDeletes = false;
-        uSnap.docs.forEach(d => {
-          const u = d.data();
-          if (u.role !== 'admin' && u.username !== 'admin') {
-            b.delete(d.ref);
-            hasDeletes = true;
-          } else {
-            hasAdminInDb = true;
-          }
-        });
-        if (hasDeletes) await b.commit();
-      }
-
-      if (!hasAdminInDb) {
+      const keptUserIds = new Set();
+      const deleteRefs = [];
+      uSnap.docs.forEach(d => {
+        if (d.data()?.role === 'admin') keptUserIds.add(d.id);
+        else deleteRefs.push(d.ref);
+      });
+      for (const linkCol of ['login_names', 'auth_links']) {
         try {
-          const adminRef = doc(db, COL_USERS, 'USR-ADMIN');
-          await setDoc(adminRef, {
-            id: 'USR-ADMIN',
-            name: 'អ្នកគ្រប់គ្រងប្រព័ន្ធ',
-            username: 'ark_admin',
-            role: 'admin',
-            class: 'ALL',
-            status: 'active',
-            email: 'admin@angroka.edu.kh',
-            phone: '012 345 678',
-            password: 'attendace_ark_56789$',
-            lastLogin: 'មិនទាន់ចូលប្រើ',
-            createdAt: serverTimestamp()
+          const linkSnap = await getDocs(query(collection(db, linkCol)));
+          linkSnap.docs.forEach(d => {
+            if (!keptUserIds.has(d.data()?.userId)) deleteRefs.push(d.ref);
           });
         } catch (e) {
-          console.warn('[Firebase] wipeAll save admin error:', e);
+          console.warn(`[Firebase] wipeAll ${linkCol} cleanup error:`, e);
         }
+      }
+      for (let i = 0; i < deleteRefs.length; i += 400) {
+        const b = writeBatch(db);
+        deleteRefs.slice(i, i + 400).forEach(ref => b.delete(ref));
+        await b.commit();
       }
     } catch (err) {
       console.error('[Firebase] wipeAllDatabaseData error:', err);
@@ -3171,20 +3141,12 @@ export async function wipeAllDatabaseDataFromFirestore() {
     localStorage.removeItem('school_telegram_global_tokens_cache');
     localStorage.setItem('school_telegram_global_tokens_cache', '[]');
 
-    // Keep only Admin User
-    const adminUser = {
-      id: 'USR-ADMIN',
-      name: 'អ្នកគ្រប់គ្រងប្រព័ន្ធ',
-      username: 'admin',
-      role: 'admin',
-      class: 'ALL',
-      status: 'active',
-      email: 'admin@angroka.edu.kh',
-      phone: '012 345 678',
-      password: 'admin123',
-      lastLogin: 'មិនទាន់ចូលប្រើ'
-    };
-    localStorage.setItem('school_users_cache', JSON.stringify([adminUser]));
+    // Keep only admin users in the local cache
+    try {
+      const cachedUsers = JSON.parse(localStorage.getItem('school_users_cache') || '[]');
+      const admins = Array.isArray(cachedUsers) ? cachedUsers.filter(u => u?.role === 'admin') : [];
+      localStorage.setItem('school_users_cache', JSON.stringify(admins));
+    } catch (e) { }
   } catch (e) {
     console.warn('[Cache] wipeAll localStorage error:', e);
   }

@@ -67,7 +67,7 @@ export default function AddUserModal({ isOpen, onClose, onSave, classOptions }) 
       }, 700);
     } catch (e) {
       console.error(e);
-      setFormError('មានបញ្ហាក្នុងការរក្សាទុកគណនី សូមព្យាយាមម្តងទៀត។');
+      setFormError(e?.message || 'មានបញ្ហាក្នុងការរក្សាទុកគណនី សូមព្យាយាមម្តងទៀត។');
     } finally {
       setIsSaving(false);
     }

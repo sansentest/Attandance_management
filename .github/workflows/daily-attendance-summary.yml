@@ -63,6 +63,8 @@ jobs:
           VITE_FIREBASE_STORAGE_BUCKET: ${{ secrets.VITE_FIREBASE_STORAGE_BUCKET || 'attendace-ark.firebasestorage.app' }}
           VITE_FIREBASE_MESSAGING_SENDER_ID: ${{ secrets.VITE_FIREBASE_MESSAGING_SENDER_ID || '99404890604' }}
           VITE_FIREBASE_APP_ID: ${{ secrets.VITE_FIREBASE_APP_ID || '1:99404890604:web:a0f6e4615ba74ac8c540c9' }}
+          SUMMARY_BOT_USERNAME: ${{ secrets.SUMMARY_BOT_USERNAME }}
+          SUMMARY_BOT_PASSWORD: ${{ secrets.SUMMARY_BOT_PASSWORD }}
           FORCE: ${{ github.event.inputs.force || 'false' }}
           TARGET_DATE: ${{ github.event.inputs.target_date || '' }}
         run: node scripts/dispatchDailySummaryCloud.js

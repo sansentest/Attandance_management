@@ -16,6 +16,7 @@ import {
   where,
   serverTimestamp
 } from 'firebase/firestore';
+import { getAuth, signInWithEmailAndPassword } from 'firebase/auth';
 import {
   dispatchDailySummaryNotification,
   getCambodiaNowParts,
@@ -37,6 +38,26 @@ async function run() {
 
   const app = initializeApp(firebaseConfig);
   const db = getFirestore(app);
+
+  // Sign in as the dedicated summary account (GitHub secrets SUMMARY_BOT_USERNAME /
+  // SUMMARY_BOT_PASSWORD). Required once the locked Firestore rules are deployed.
+  const botUsername = (process.env.SUMMARY_BOT_USERNAME || '').trim().toLowerCase();
+  const botPassword = process.env.SUMMARY_BOT_PASSWORD || '';
+  if (botUsername && botPassword) {
+    try {
+      const loginSnap = await getDoc(doc(db, 'login_names', botUsername));
+      if (!loginSnap.exists() || !loginSnap.data()?.email) {
+        throw new Error(`No login found for "${botUsername}". Create this user in the app (Users page) with a password first.`);
+      }
+      await signInWithEmailAndPassword(getAuth(app), loginSnap.data().email, botPassword);
+      console.log(`🔐 [Daily Summary Cloud] Signed in as "${botUsername}".`);
+    } catch (e) {
+      console.error('❌ [Daily Summary Cloud] Sign-in failed:', e.message || e);
+      process.exit(1);
+    }
+  } else {
+    console.warn('⚠️ [Daily Summary Cloud] SUMMARY_BOT_USERNAME / SUMMARY_BOT_PASSWORD not set: running without sign-in. This stops working once the locked Firestore rules are deployed.');
+  }
 
   const cambodiaNow = getCambodiaNowParts();
   const hasExplicitTargetDate = Boolean(process.env.TARGET_DATE);

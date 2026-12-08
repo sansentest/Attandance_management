@@ -3,7 +3,9 @@
 // Ang Roka High School - Private Admin Data Protection
 // ─────────────────────────────────────────────
 
-import { api } from '../utils/api'
+import { api, loadSession } from '../utils/api'
+import { isFirebaseConfigured } from './firebase'
+import { hasSignedInUser } from './auth'
 
 const KHMER_MONTHS = ['មករា', 'កុម្ភៈ', 'មីនា', 'មេសា', 'ឧសភា', 'មិថុនា', 'កក្កដា', 'សីហា', 'កញ្ញា', 'តុលា', 'វិច្ឆិកា', 'ធ្នូ']
 const KHMER_NUMS = ['០', '១', '២', '៣', '៤', '៥', '៦', '៧', '៨', '៩']
@@ -20,6 +22,11 @@ export function getKhmerMonthYear(year, monthIndex) {
  */
 export async function checkAndRunMonthlyBackup(force = false) {
   try {
+    // Backups contain the whole database: only an admin's device creates them.
+    if (loadSession()?.role !== 'admin' || (isFirebaseConfigured() && !hasSignedInUser())) {
+      return { skipped: true, reason: 'Admin sign-in required' }
+    }
+
     const now = new Date()
     const year = now.getFullYear()
     const month = now.getMonth() + 1

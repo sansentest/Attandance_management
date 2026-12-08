@@ -9,7 +9,9 @@ import {
   getDailySummaryScheduleForDate,
   isValidDailySummaryLogEntry
 } from './telegram'
-import { api } from '../utils/api'
+import { api, loadSession } from '../utils/api'
+import { isFirebaseConfigured } from './firebase'
+import { hasSignedInUser } from './auth'
 
 // In-memory concurrency lock to prevent overlapping dispatches
 let isDispatchInProgress = false;
@@ -171,6 +173,11 @@ export function getDailySummarySentLog(date) {
  * - Monday–Friday: 17:00 - 22:00 Cambodia Time (5:00 PM)
  */
 export async function checkAndSendDailySummaryScheduled() {
+  // Only a signed-in user can read the data the summary needs.
+  if (!loadSession() || (isFirebaseConfigured() && !hasSignedInUser())) {
+    return { triggered: false, reason: 'not-signed-in' };
+  }
+
   const { hour, date: today } = getCambodiaNowParts();
   const schedule = getDailySummaryScheduleForDate(today);
 

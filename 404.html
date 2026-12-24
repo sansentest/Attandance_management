@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="km">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <meta name="theme-color" content="#4f46e5" />
+    <title>ប្រព័ន្ធគ្រប់គ្រងវត្តមាន - វិទ្យាល័យអង្គរកា</title>
+
+    <!-- PWA & Mobile Web App Meta -->
+    <link rel="icon" type="image/png" href="/Attandance_management/icon-192.png" />
+    <link rel="manifest" href="/Attandance_management/manifest.json" />
+    <link rel="apple-touch-icon" href="/Attandance_management/icon-512.png" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="វត្តមានអង្គរកា" />
+
+    <!-- Early PWA Prompt Capture & Service Worker (Immediate Registration) -->
+    <script>
+      window.__pwaInstallPrompt = null;
+      window.addEventListener('beforeinstallprompt', function(e) {
+        e.preventDefault();
+        window.__pwaInstallPrompt = e;
+        console.log('[PWA] beforeinstallprompt captured successfully!');
+        window.dispatchEvent(new CustomEvent('pwa-prompt-available', { detail: e }));
+      });
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.register('/Attandance_management/sw.js', { scope: '/Attandance_management/' })
+          .then(function(reg) {
+            console.log('[PWA] Service Worker registered:', reg.scope);
+          })
+          .catch(function(err) {
+            console.warn('[PWA] Service Worker registration failed:', err);
+          });
+      }
+    </script>
+    
+    <!-- Google Fonts: Inter & Kantumruy Pro -->
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=Kantumruy+Pro:wght@300;400;500;600;700&display=swap" rel="stylesheet" />
+    
+    <!-- Phosphor Icons -->
+    <script src="https://unpkg.com/@phosphor-icons/web"></script>
+    <script type="module" crossorigin src="/Attandance_management/assets/index-BArATyna.js"></script>
+    <link rel="stylesheet" crossorigin href="/Attandance_management/assets/index-BotW-dT-.css">
+  </head>
+  <body>
+    <div id="root"></div>
+  </body>
+</html>

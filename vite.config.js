@@ -43,9 +43,23 @@ function versionManifestPlugin() {
   }
 }
 
+/**
+ * GitHub Pages serves 404.html for any path that is not a file. Making it a copy
+ * of index.html starts the app there, which then shows its own 404 page.
+ */
+function notFoundPagePlugin() {
+  return {
+    name: 'not-found-page',
+    writeBundle(outputOptions) {
+      const outDir = outputOptions.dir || 'dist'
+      fs.copyFileSync(path.join(outDir, 'index.html'), path.join(outDir, '404.html'))
+    }
+  }
+}
+
 // https://vite.dev/config/
 export default defineConfig({
-  plugins: [react(), tailwindcss(), versionManifestPlugin()],
+  plugins: [react(), tailwindcss(), versionManifestPlugin(), notFoundPagePlugin()],
   base: '/Attandance_management/',
   define: {
     'import.meta.env.VITE_APP_VERSION': JSON.stringify(APP_VERSION),

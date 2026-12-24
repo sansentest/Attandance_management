@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect } from 'react'
-import { LayoutDashboard, FileText, Settings, LogOut, Menu, X, Bell, User, ChevronDown, Users, Bot, BookOpen, Mail, ShieldAlert, Database, Edit, GraduationCap, Calendar, School } from 'lucide-react'
+import { Activity, LayoutDashboard, FileText, Settings, LogOut, Menu, X, Bell, User, ChevronDown, Users, Bot, BookOpen, Mail, ShieldAlert, Database, Edit, GraduationCap, Calendar, School } from 'lucide-react'
 import { api, getCachedSchoolSettings } from '../../utils/api'
 import {
   isSuperAdmin,
@@ -13,6 +13,7 @@ import AdminStudentAttendance from './attendance/AdminStudentAttendance'
 import AdminStudentTracking from './tracking/AdminStudentTracking'
 import AdminSettings from './settings/AdminSettings'
 import AdminUsers from './users/AdminUsers'
+import AdminActivityLog from './activity/AdminActivityLog'
 import AdminTelegramBot from './telegram/AdminTelegramBot'
 import AdminAcademic from './academic/AdminAcademic'
 import AdminTimetable from './academic/AdminTimetable'
@@ -113,6 +114,7 @@ export default function AdminLayout({ session, onLogout, onUpdateSession }) {
       case 'academic': return <AdminAcademic initialTab="classes" />
       case 'timetable': return <AdminTimetable />
       case 'users': return <AdminUsers />
+      case 'activity_log': return <AdminActivityLog session={session} />
       case 'telegram': return <AdminTelegramBot />
       case 'settings': return <AdminSettings initialTab={settingsInitialTab} />
       case 'profile': return <AdminProfile session={session} onUpdateSession={onUpdateSession} />
@@ -144,6 +146,7 @@ export default function AdminLayout({ session, onLogout, onUpdateSession }) {
       ]
     },
     { id: 'users', label: 'អ្នកប្រើប្រាស់', icon: Users },
+    { id: 'activity_log', label: 'Activity Log', icon: Activity },
     { id: 'telegram', label: 'Telegram Bot', icon: Bot },
     { id: 'settings', label: 'ការកំណត់', icon: Settings },
   ]

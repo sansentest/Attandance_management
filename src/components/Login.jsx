@@ -64,7 +64,7 @@ export default function Login({ onLogin }) {
     setLoading(true)
 
     try {
-      const result = await api('auth.login', { username, password })
+      const result = await api('auth.login', { username, password, rejectAdmin: true })
       
       if (!result.success) {
         setError(result.error || 'ការចូលប្រព័ន្ធបរាជ័យ។ សូមពិនិត្យមើលព័ត៌មានរបស់អ្នកម្ដងទៀត។')

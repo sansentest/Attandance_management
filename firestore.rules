@@ -163,6 +163,48 @@ service cloud.firestore {
       allow read, write: if isAdmin();
     }
 
+    // ── Activity Log (admin sign-ins, sign-outs and refused attempts) ───────
+    // Nobody can change an entry. Admins can delete entries, except the 'cleared'
+    // ones the app adds with every deletion to say who deleted how many.
+    // Refused attempts come from people who are not signed in, so they are
+    // accepted without an account, but only as a small fixed set of short
+    // fields that cannot claim to be a successful sign-in or name an account.
+    match /activity_logs/{logId} {
+      function entry() {
+        return request.resource.data;
+      }
+      function isText(field, max) {
+        return entry()[field] is string && entry()[field].size() <= max;
+      }
+      function isWellFormed() {
+        return entry().keys().hasOnly([
+            'type', 'userId', 'name', 'username', 'route', 'newDevice',
+            'ip', 'city', 'country', 'isp', 'browser', 'os', 'device', 'createdAt', 'count'
+          ])
+          && entry().createdAt == request.time
+          && entry().newDevice is bool
+          && entry().route in ['admin', 'home']
+          && isText('userId', 80) && isText('name', 80) && isText('username', 30)
+          && isText('ip', 45) && isText('city', 80) && isText('country', 80) && isText('isp', 120)
+          && (entry().type == 'cleared'
+            ? entry().count is int && entry().count > 0 && entry().count <= 400
+            : !('count' in entry()))
+          && isText('browser', 40) && isText('os', 40) && isText('device', 20);
+      }
+      function isRefusedAttempt() {
+        return entry().type in ['failed', 'locked', 'denied', 'wrong_route']
+          && entry().userId == '' && entry().name == '' && entry().newDevice == false;
+      }
+      function isOwnAdminEvent() {
+        return entry().type in ['success', 'ip_changed', 'logout', 'cleared']
+          && isAdmin() && entry().userId == myUserId();
+      }
+
+      allow read: if isAdmin();
+      allow create: if isWellFormed() && (isRefusedAttempt() || isOwnAdminEvent());
+      allow delete: if isAdmin() && (resource == null || resource.data.type != 'cleared');
+    }
+
     // Anything not listed above is denied.
   }
 }

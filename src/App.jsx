@@ -4,13 +4,17 @@ import Dashboard from './components/Dashboard'
 import Attendance from './components/Attendance'
 import Report from './components/Report'
 import AdminLayout from './components/admin/AdminLayout'
+import AdminLogin from './components/admin/AdminLogin'
 import InstallAppBanner from './components/common/InstallAppBanner'
 import AppUpdateBanner from './components/common/AppUpdateBanner'
 import ErrorBoundary from './components/common/ErrorBoundary'
+import NotFound from './components/common/NotFound'
 import { loadSession, saveSession, clearSession, api } from './utils/api'
-import { canAccessAdminPanel } from './utils/accessControl'
+import { canAccessAdminPanel, isSuperAdmin } from './utils/accessControl'
+import { ROUTES, useRoute, enterAdminRoute, leaveAdminRoute, mustSignInAgain } from './utils/adminRoute'
 import { isFirebaseConfigured } from './services/firebase'
 import { waitForAuthUser } from './services/auth'
+import { recordIpChange, recordLogout } from './services/activityLog'
 import { startDailySummaryScheduler } from './services/dailySummaryScheduler'
 import { startMonthlyBackupScheduler } from './services/monthlyBackupScheduler'
 import { syncOfflineAttendanceQueue } from './utils/offlineSync'
@@ -20,6 +24,7 @@ export default function App() {
   const [session, setSession] = useState(null)
   const [activeTab, setActiveTab] = useState('attendance')
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false)
+  const route = useRoute()
 
   // Firebase restores its saved sign-in asynchronously; wait for it before
   // rendering, so no screen reads Firestore while still signed out.
@@ -42,18 +47,32 @@ export default function App() {
       }
     }
 
+    const requireAdminSignIn = () => {
+      clearSession()
+      setSession(null)
+      enterAdminRoute()
+    }
+
     const applyFreshSession = (fresh) => {
+      if (mustSignInAgain(fresh)) {
+        requireAdminSignIn()
+        return
+      }
       saveSession(fresh)
       setSession(fresh)
+      recordIpChange(fresh)
     }
 
     const boot = async () => {
       const existingSession = loadSession()
 
       if (!isFirebaseConfigured()) {
-        if (existingSession) {
+        if (mustSignInAgain(existingSession)) {
+          requireAdminSignIn()
+        } else if (existingSession) {
           setSession(existingSession)
           setActiveTab('attendance')
+          recordIpChange(existingSession)
         }
         startBackgroundServices()
         return
@@ -67,6 +86,13 @@ export default function App() {
         // security update): the user must sign in again.
         if (existingSession) clearSession()
         setSession(null)
+        setAuthChecked(true)
+        startBackgroundServices()
+        return
+      }
+
+      if (mustSignInAgain(existingSession)) {
+        requireAdminSignIn()
         setAuthChecked(true)
         startBackgroundServices()
         return
@@ -119,6 +145,13 @@ export default function App() {
     }
   }, [])
 
+  // Keep each signed-in person on their own route: admins on #/arkadmin, everyone else on the original one
+  useEffect(() => {
+    if (!session) return
+    if (isSuperAdmin(session)) enterAdminRoute()
+    else leaveAdminRoute()
+  }, [route, session])
+
   const handleLogin = (sessionData) => {
     setSession(sessionData)
     setActiveTab('attendance')
@@ -132,11 +165,14 @@ export default function App() {
     setShowLogoutConfirm(true)
   }
 
-  const confirmLogout = () => {
+  const confirmLogout = async () => {
+    setShowLogoutConfirm(false)
+    await recordLogout(session)
     clearSession()
     setSession(null)
-    setShowLogoutConfirm(false)
   }
+
+  if (route === ROUTES.NOT_FOUND) return <NotFound />
 
   if (!authChecked) {
     return (
@@ -150,7 +186,7 @@ export default function App() {
     return (
       <>
         <AppUpdateBanner />
-        <Login onLogin={handleLogin} />
+        {route === ROUTES.ADMIN ? <AdminLogin onLogin={handleLogin} /> : <Login onLogin={handleLogin} />}
       </>
     )
   }

@@ -96,6 +96,7 @@ import {
   signOutAuth,
   isActiveAdmin
 } from '../services/auth'
+import { ACTIVITY, recordActivity } from '../services/activityLog'
 import { hashPassword, verifyPassword, isPasswordHash } from './password.js'
 
 export { hashPassword, verifyPassword }
@@ -441,14 +442,24 @@ export async function api(action, body = {}, token = null) {
           try { localStorage.setItem(attemptKey, JSON.stringify(attempts)); } catch (e) {}
           return {
             success: false,
+            reason: 'locked',
             error: 'អ្នកបានបញ្ចូលព័ត៌មានខុស ៥ ដង។ ការចូលត្រូវបានផ្អាករយៈពេល ១០ នាទី ដើម្បីសុវត្ថិភាព។'
           };
         }
         try { localStorage.setItem(attemptKey, JSON.stringify(attempts)); } catch (e) {}
         return {
           success: false,
+          reason: 'invalid-credential',
           error: `ឈ្មោះអ្នកប្រើប្រាស់ ឬពាក្យសម្ងាត់មិនត្រឹមត្រូវទេ។ សូមព្យាយាមម្តងទៀត (នៅសល់ ${5 - attempts.count} ដង)។`
         };
+      };
+
+      // body.rejectAdmin (monitor/teacher login page): a correct admin sign-in gets the
+      // same answer as a wrong password, so that page never reveals an admin account.
+      // The Activity Log keeps a record of it.
+      const refuseAdminHere = () => {
+        recordActivity(ACTIVITY.WRONG_ROUTE, { username: usernameInput, route: 'home' });
+        return registerFailedAttempt();
       };
 
       // 1. Firebase mode: the password is checked by Firebase Authentication.
@@ -457,7 +468,12 @@ export async function api(action, body = {}, token = null) {
         if (!result.ok) {
           if (result.reason === 'invalid-credential') return registerFailedAttempt();
           if (result.error) console.warn('[Auth] Login failed:', result.reason, result.error);
-          return { success: false, error: describeAuthFailure(result.reason) };
+          return { success: false, reason: result.reason, error: describeAuthFailure(result.reason) };
+        }
+
+        if (body.rejectAdmin && isSuperAdmin(result.user)) {
+          await signOutAuth();
+          return refuseAdminHere();
         }
 
         try { localStorage.removeItem(attemptKey); } catch (e) {}
@@ -469,7 +485,7 @@ export async function api(action, body = {}, token = null) {
       const localUsers = readCachedUsers();
       let foundUser = localUsers.find(u => (u.username || '').trim().toLowerCase() === usernameInput);
 
-      if (!foundUser && localUsers.length === 0) {
+      if (!foundUser && localUsers.length === 0 && !body.rejectAdmin) {
         // First run on a device without Firebase: the first sign-in creates the administrator.
         foundUser = {
           id: 'USR-ADMIN',
@@ -487,9 +503,10 @@ export async function api(action, body = {}, token = null) {
 
       if (!foundUser) return registerFailedAttempt();
       if (foundUser.status === 'inactive') {
-        return { success: false, error: describeAuthFailure('inactive') };
+        return { success: false, reason: 'inactive', error: describeAuthFailure('inactive') };
       }
       if (!(await verifyPassword(passwordInput, foundUser.password))) return registerFailedAttempt();
+      if (body.rejectAdmin && isSuperAdmin(foundUser)) return refuseAdminHere();
 
       try { localStorage.removeItem(attemptKey); } catch (e) {}
 
